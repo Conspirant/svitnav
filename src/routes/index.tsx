@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpDown, Footprints, Layers, LocateFixed, MapPin, Maximize, Navigation, Search, X, ZoomIn, ZoomOut, Accessibility, PencilRuler } from "lucide-react";
+import { ArrowUpDown, Camera, Footprints, Layers, LocateFixed, MapPin, Maximize, Navigation, Search, X, ZoomIn, ZoomOut, Accessibility, PencilRuler } from "lucide-react";
 import { GridPattern, ObjectShape, sortForRender } from "@/components/map/shapes";
 import { useViewport } from "@/components/map/viewport";
 import { loadPublished } from "@/lib/map/store";
@@ -284,6 +284,10 @@ function MapPage() {
               SVIT NAV
             </div>
             <div className="flex items-center gap-2">
+              <Link to="/ar-tracker" className="flex items-center gap-1 text-xs font-medium text-cyan-500 hover:text-cyan-400 transition-colors py-1 px-2 rounded bg-cyan-500/10 hover:bg-cyan-500/20" title="Open AR Live Tracker">
+                <Camera size={13} />
+                <span>AR Tracker</span>
+              </Link>
               <Link to="/admin/editor" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors py-1 px-1.5 rounded hover:bg-secondary">
                 <PencilRuler size={13} />
                 <span className="hidden sm:inline">Editor</span>

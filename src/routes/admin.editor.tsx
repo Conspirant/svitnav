@@ -5,7 +5,7 @@ import {
   LayoutGrid, Bath, ChevronsUp, TrendingUp, LogIn, Ban, Type, Info, RotateCw, RotateCcw, Expand, Shrink,
   Save, Upload, Download, Rocket, Undo2, Redo2, Copy, Trash2, Plus, Maximize, ZoomIn, ZoomOut, Eye, EyeOff, Layers,
   Lock, Unlock, Magnet, Grid3X3, CheckCircle2, Clock, Loader2, AlertTriangle, FlaskConical, Palette,
-  Image as ImageIcon, SlidersHorizontal, Ruler, Crosshair,
+  Image as ImageIcon, SlidersHorizontal, Ruler, Crosshair, Camera,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
@@ -1152,6 +1152,7 @@ function Editor() {
           <button className="btn hidden sm:inline-flex" onClick={exportJSON}><Download size={14} /> Export</button>
           <button className="btn" onClick={save} disabled={busy}><Save size={14} /> <span className="hidden sm:inline">Save</span></button>
           <button className="btn btn-primary" onClick={publish} disabled={busy}><Rocket size={14} /> <span className="hidden sm:inline">Publish</span></button>
+          <Link to="/ar-tracker" className="btn btn-ghost text-cyan-400" title="Open AR Live Tracker"><Camera size={15} /> <span className="hidden md:inline">AR Tracker</span></Link>
           <Link to="/" className="btn btn-ghost" title="Open student view"><Eye size={15} /></Link>
           <button
             className={`btn lg:hidden ${mobileInspectorOpen ? "border-primary bg-primary/20 text-primary font-medium" : "text-muted-foreground"}`}

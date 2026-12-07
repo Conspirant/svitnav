@@ -10,12 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ArTrackerRouteImport } from './routes/ar-tracker'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
 import { Route as AdminEditorRouteImport } from './routes/admin.editor'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ArTrackerRoute = ArTrackerRouteImport.update({
+  id: '/ar-tracker',
+  path: '/ar-tracker',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminIndexRoute = AdminIndexRouteImport.update({
@@ -31,30 +37,34 @@ const AdminEditorRoute = AdminEditorRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/ar-tracker': typeof ArTrackerRoute
   '/admin/editor': typeof AdminEditorRoute
   '/admin/': typeof AdminIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/ar-tracker': typeof ArTrackerRoute
   '/admin/editor': typeof AdminEditorRoute
   '/admin': typeof AdminIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/ar-tracker': typeof ArTrackerRoute
   '/admin/editor': typeof AdminEditorRoute
   '/admin/': typeof AdminIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/admin/editor' | '/admin/'
+  fullPaths: '/' | '/ar-tracker' | '/admin/editor' | '/admin/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/admin/editor' | '/admin'
-  id: '__root__' | '/' | '/admin/editor' | '/admin/'
+  to: '/' | '/ar-tracker' | '/admin/editor' | '/admin'
+  id: '__root__' | '/' | '/ar-tracker' | '/admin/editor' | '/admin/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ArTrackerRoute: typeof ArTrackerRoute
   AdminEditorRoute: typeof AdminEditorRoute
   AdminIndexRoute: typeof AdminIndexRoute
 }
@@ -66,6 +76,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ar-tracker': {
+      id: '/ar-tracker'
+      path: '/ar-tracker'
+      fullPath: '/ar-tracker'
+      preLoaderRoute: typeof ArTrackerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin/': {
@@ -87,6 +104,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ArTrackerRoute: ArTrackerRoute,
   AdminEditorRoute: AdminEditorRoute,
   AdminIndexRoute: AdminIndexRoute,
 }
