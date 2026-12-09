@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpDown, Camera, Footprints, Layers, LocateFixed, MapPin, Maximize, Navigation, Search, X, ZoomIn, ZoomOut, Accessibility, PencilRuler } from "lucide-react";
 import { GridPattern, ObjectShape, sortForRender } from "@/components/map/shapes";
 import { useViewport } from "@/components/map/viewport";
@@ -157,7 +157,10 @@ function PlacePicker({ label, value, places, floorName, onPick, icon, currentFlo
   );
 }
 
+const Walkthrough = lazy(() => import("@/components/map/BlockBuilder"));
+
 function MapPage() {
+  const [tour,setTour] = useState(false);
   const { data, isLoading, error } = useQuery({ queryKey: ["published-map"], queryFn: loadPublished });
   const doc = data?.doc ?? null;
   const [floorId, setFloorId] = useState("");
@@ -225,6 +228,9 @@ function MapPage() {
 
   return (
     <div className="relative h-screen overflow-hidden bg-map-bg text-foreground">
+      {tour && doc && doc.floors.some(f=>f.id===floorId) && <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Loading walkthrough...</div>}>
+        <Walkthrough key={floorId} readOnly floor={doc.floors.find(f=>f.id===floorId)!} floors={doc.floors} objects={floorObjs} onFloor={setFloorId} onExit={()=>setTour(false)} />
+      </Suspense>}
       <svg ref={svgRef} className="absolute inset-0 h-full w-full touch-none select-none" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}>
         <GridPattern />
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
@@ -398,6 +404,7 @@ function MapPage() {
 
       {/* Floating map controls (Fit, Zoom In, Zoom Out) */}
       <div className="absolute right-3 bottom-24 md:bottom-4 z-10 flex flex-col gap-1.5">
+        {doc && <button className="btn shadow-lg" onClick={()=>setTour(true)}>3D walkthrough</button>}
         <button className="btn h-9 w-9 p-0 justify-center shadow-lg" onClick={() => zoomBy(1.3)} aria-label="Zoom in"><ZoomIn size={16} /></button>
         <button className="btn h-9 w-9 p-0 justify-center shadow-lg" onClick={() => zoomBy(1 / 1.3)} aria-label="Zoom out"><ZoomOut size={16} /></button>
         <button className="btn h-9 w-9 p-0 justify-center shadow-lg" onClick={() => fit(floorObjs)} aria-label="Fit map"><Maximize size={16} /></button>

@@ -15,7 +15,7 @@ export function pointInPoly(x: number, y: number, pts: [number, number][]) {
 }
 
 export function containsPoint(o: MapObject, x: number, y: number) {
-  if (o.points && o.points.length >= 3 && o.type !== "wall") return pointInPoly(x, y, o.points);
+  if (o.points && o.points.length >= 3 && o.type !== "wall" && o.type !== "glass_wall") return pointInPoly(x, y, o.points);
   return x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h;
 }
 
@@ -156,7 +156,7 @@ export function buildGraph(doc: MapDoc): Graph | null {
     }
 
     for (const [o] of idxs) {
-      if (o.type !== "wall" || !o.points || o.points.length < 2) continue;
+      if ((o.type !== "wall" && o.type !== "glass_wall") || !o.points || o.points.length < 2) continue;
       const { c0, c1, r0, r1 } = cellRange(o, 0.5);
       for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
         const x = minX + (c + 0.5) * RES, y = minY + (r + 0.5) * RES;
@@ -165,7 +165,7 @@ export function buildGraph(doc: MapDoc): Graph | null {
       }
     }
     for (const [o] of idxs) {
-      if (o.type !== "obstacle") continue;
+      if (o.type !== "obstacle" && o.type !== "urinal" && o.type !== "window" && !(o.block && (o.type === "wall" || o.type === "glass_wall"))) continue;
       const { c0, c1, r0, r1 } = cellRange(o);
       for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
         const x = minX + (c + 0.5) * RES, y = minY + (r + 0.5) * RES;

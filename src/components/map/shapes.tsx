@@ -1,3 +1,4 @@
+import { colors as blockColors } from "@/lib/map/block-layout";
 import type { MapObject, ObjType } from "@/lib/map/types";
 
 export const FILL: Record<ObjType, string> = {
@@ -12,14 +13,16 @@ export const FILL: Record<ObjType, string> = {
   escalator: "var(--map-escalator)",
   ramp: "var(--map-ramp)",
   entrance: "var(--map-entrance)",
+  window: "#8cd3e1", urinal: "#e1ecee",
   wall: "none",
+  glass_wall: "none",
   door: "var(--map-door)",
   obstacle: "var(--map-obstacle)",
   poi: "var(--map-poi)",
   label: "none",
 };
 
-const ORDER: Record<ObjType, number> = { outline: 0, lobby: 1, corridor: 1, room: 2, lab: 2, restroom: 2, stairs: 3, elevator: 3, escalator: 3, ramp: 3, entrance: 3, obstacle: 4, door: 5, wall: 6, poi: 7, label: 8 };
+const ORDER: Record<ObjType, number> = { window: 6, glass_wall: 6, urinal: 5, outline: 0, lobby: 1, corridor: 1, room: 2, lab: 2, restroom: 2, stairs: 3, elevator: 3, escalator: 3, ramp: 3, entrance: 3, obstacle: 4, door: 5, wall: 6, poi: 7, label: 8 };
 export const sortForRender = (objs: MapObject[]) => [...objs].sort((a, b) => ORDER[a.type] - ORDER[b.type]);
 
 export function GridPattern() {
@@ -45,7 +48,7 @@ export function GridPattern() {
 }
 
 export function ObjectShape({ o, k, selected, highlight, dim, locked }: { o: MapObject; k: number; selected?: boolean; highlight?: boolean; dim?: boolean; locked?: boolean }) {
-  const stroke = selected ? "var(--map-selected)" : highlight ? "var(--map-route)" : "var(--map-stroke)";
+  const stroke = selected ? "var(--map-selected)" : highlight ? "var(--map-route)" : o.block && (o.blockHeight ?? 1) <= 0.3 ? "none" : "var(--map-stroke)";
   const sw = selected || highlight ? 2.5 : 1;
   const opacity = dim ? 0.35 : 1;
 
@@ -67,7 +70,7 @@ export function ObjectShape({ o, k, selected, highlight, dim, locked }: { o: Map
     else if (isAccessible) defaultFill = "oklch(0.36 0.08 175)";
   }
 
-  const fill = o.color || defaultFill;
+  const fill = o.color || (o.block ? blockColors[o.type] : defaultFill);
   let shape;
 
   if (o.type === "label") {
@@ -79,8 +82,8 @@ export function ObjectShape({ o, k, selected, highlight, dim, locked }: { o: Map
     );
   }
 
-  if (o.type === "wall" && o.points) {
-    shape = <polyline points={o.points.map((p) => p.join(",")).join(" ")} fill="none" stroke={selected ? "var(--map-selected)" : (o.color || "var(--map-wall)")} strokeWidth={0.3} strokeLinecap="square" />;
+  if ((o.type === "wall" || o.type === "glass_wall") && o.points) {
+    shape = <polyline points={o.points.map((p) => p.join(",")).join(" ")} fill="none" stroke={selected ? "var(--map-selected)" : (o.color || (o.type === "glass_wall" ? "#7ec8db" : "var(--map-wall)"))} strokeWidth={0.3} strokeLinecap="square" />;
   } else if (o.type === "door") {
     // High-visibility architectural preset door
     const isHoriz = o.w >= o.h;
@@ -126,7 +129,7 @@ export function ObjectShape({ o, k, selected, highlight, dim, locked }: { o: Map
     shape = <rect x={o.x} y={o.y} width={o.w} height={o.h} fill={fill} stroke={stroke} strokeWidth={sw} vectorEffect="non-scaling-stroke" rx={o.type === "elevator" ? 0.3 : 0} />;
   }
 
-  const showLabel = o.name && o.type !== "wall" && o.type !== "outline" && o.type !== "door" && (o.type === "poi" ? k > 4 : o.w * k > Math.min(o.name.length * 6.5, 120) && o.h * k > 14);
+  const showLabel = !(o.block && (o.blockHeight ?? 1) <= 0.3) && o.name && o.type !== "wall" && o.type !== "glass_wall" && o.type !== "outline" && o.type !== "door" && (o.type === "poi" ? k > 4 : o.w * k > Math.min(o.name.length * 6.5, 120) && o.h * k > 14);
   const fs = 11 / k;
 
   // Restroom icon badge

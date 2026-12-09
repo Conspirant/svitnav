@@ -1,6 +1,6 @@
 import { bboxOf, uid, type MapDoc, type MapObject, type ObjType } from "./types";
 
-const TYPES: ObjType[] = ["outline", "room", "lab", "corridor", "lobby", "restroom", "stairs", "elevator", "escalator", "ramp", "entrance", "wall", "door", "obstacle", "poi", "label"];
+const TYPES: ObjType[] = ["outline", "room", "lab", "corridor", "lobby", "restroom", "stairs", "elevator", "escalator", "ramp", "entrance", "wall", "glass_wall", "door", "obstacle", "window", "urinal", "poi", "label"];
 
 function normType(t: unknown, fallback: ObjType): ObjType {
   const s = String(t ?? "").toLowerCase().trim();

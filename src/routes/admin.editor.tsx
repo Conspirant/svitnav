@@ -1,5 +1,6 @@
+import { canFinishFloor, finishFloor, fittedFurniture } from "@/lib/map/finish-floor";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MousePointer2, Square, Rows3, Footprints, ArrowUpDown, Minus, Pentagon, DoorOpen, MapPin,
   LayoutGrid, Bath, ChevronsUp, TrendingUp, LogIn, Ban, Type, Info, RotateCw, RotateCcw, Expand, Shrink,
@@ -82,6 +83,8 @@ type Drag =
   | { mode: "overlay-resize"; anchor: [number, number]; orig: FloorOverlay; handle: string; keepAspect: boolean }
   | { mode: "overlay-rotate"; c: [number, number]; a0: number; origRot: number };
 
+const BlockBuilder = lazy(() => import("@/components/map/BlockBuilder"));
+
 function transformObj(o: MapObject, nx: number, ny: number, nw: number, nh: number): MapObject {
   const points = o.points?.map(([px, py]) => [
     +(nx + (o.w ? ((px - o.x) / o.w) * nw : 0)).toFixed(2),
@@ -156,6 +159,7 @@ function Editor() {
   // Lock and snap toggles
   const [outlineLocked, setOutlineLocked] = useState(true);
   const [snapping, setSnapping] = useState(true);
+  const [world, setWorld] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
 
   // Autosave status
@@ -309,6 +313,9 @@ function Editor() {
   const floorObjs = useMemo(() => sortForRender(doc?.objects.filter((o) => o.floorId === floorId) ?? []), [doc, floorId]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedObjs = useMemo(() => doc?.objects.filter((o) => selectedIdSet.has(o.id)) ?? [], [doc, selectedIdSet]);
+  const [referenceId,setReferenceId]=useState("");
+  const matchRooms=selectedObjs.filter(o=>!o.block && o.floorId===floorId && (o.type==="room" || o.type==="lab"));
+  const reference=matchRooms.find(o=>o.id===referenceId) ?? matchRooms[0];
   const selected = selectedObjs.length === 1 ? selectedObjs[0] : null;
 
   const floor = doc?.floors.find((f) => f.id === floorId);
@@ -540,6 +547,7 @@ function Editor() {
     const t = e.target as HTMLElement;
     if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT") return;
     const mod = e.ctrlKey || e.metaKey;
+    if (world && !(mod && ["z", "y", "s"].includes(e.key.toLowerCase()))) return;
     if (e.code === "Space") { space.current = true; return; }
     if (poly.length && ((mod && e.key.toLowerCase() === "z" && !e.shiftKey) || e.key === "Backspace")) { e.preventDefault(); setPoly((p) => p.slice(0, -1)); return; }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
@@ -1012,6 +1020,135 @@ function Editor() {
   return (
     <div className="flex h-screen flex-col bg-background text-foreground">
       <Toaster />
+      {world && floor && <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Loading 3D builder?</div>}>
+        <BlockBuilder key={floor.id} floor={floor} floors={doc.floors} objects={floorObjs}
+          onFloor={setFloorId} onExit={() => setWorld(false)} undo={undo} redo={redo}
+          onFinish={id => commit(d=>finishFloor(d,id))}
+          onPlace={pieces => {
+            const ground = pieces.filter(p => p.layer === 0).map(p => {
+              const obj = newObj(p.type, { x:p.x, y:p.y, w:p.w, h:p.h });
+              return { ...obj, name:p.name ?? obj.name, block:!p.surface, blockHeight:p.height };
+            });
+            const raised = pieces.filter(p => p.layer > 0);
+            commit(d => ({ ...d, objects:[...d.objects,...ground], floors:raised.length
+              ? d.floors.map(f => f.id === floorId ? {...f, blocks:[...(f.blocks ?? []), ...raised]} : f) : d.floors }));
+          }}
+          onJoin={(from,to) => {
+            commit(d => from.layer === 0 ? {...d, objects:d.objects.map(o =>
+              o.floorId===floorId && o.block && o.x===from.x && o.y===from.y ? {...o,x:to.x,y:to.y} : o)}
+              : {...d,floors:d.floors.map(f=>f.id===floorId ? {...f,blocks:f.blocks?.map(b=>
+                b.layer===from.layer && b.x===from.x && b.y===from.y ? {...b,x:to.x,y:to.y} : b)} : f)});
+          }}
+          onBreak={cell => {
+            if (cell.layer === 0) commit(d => ({ ...d, objects:d.objects.filter(o => !(o.block && o.floorId === floorId && o.x === cell.x && o.y === cell.y)) }));
+            else commit(d => ({ ...d, floors:d.floors.map(f => f.id === floorId ? {...f, blocks:f.blocks?.filter(b => b.x !== cell.x || b.y !== cell.y || b.layer !== cell.layer)} : f) }));
+          }}
+          onBreakWall={(roomId, edgeIndex) => {
+            commit(d => ({
+              ...d,
+              objects: d.objects.map(o =>
+                o.id === roomId
+                  ? { ...o, hiddenWalls: Array.from(new Set([...(o.hiddenWalls ?? []), edgeIndex])) }
+                  : o,
+              ),
+            }));
+          }}
+          onBreakObject={id => {
+            commit(d => ({ ...d, objects: d.objects.filter(o => o.id !== id) }));
+          }}
+          onPlaceWall={(type, points, height) => {
+            const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+            const x = Math.min(...xs), y = Math.min(...ys);
+            const obj = newObj(type, {
+              x,
+              y,
+              w: Math.max(0.16, Math.max(...xs) - x),
+              h: Math.max(0.16, Math.max(...ys) - y),
+              points,
+            });
+            commit(d => ({ ...d, objects: [...d.objects, { ...obj, blockHeight: height }] }));
+          }}
+          onSplitWallObject={(id, p1, p2, kind, layer, height) => {
+            const wallSeg = (type: "wall" | "glass_wall", pts: [number, number][], h?: number) => {
+              const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+              const x = Math.min(...xs), y = Math.min(...ys);
+              return {
+                ...newObj(type, { x, y, w: Math.max(0.16, Math.max(...xs) - x), h: Math.max(0.16, Math.max(...ys) - y), points: pts }),
+                blockHeight: h,
+              };
+            };
+            commit(d => {
+              const wall = d.objects.find(o => o.id === id);
+              if (!wall || (wall.type !== "wall" && wall.type !== "glass_wall")) return d;
+              const pts = wall.points?.length ? wall.points : [[wall.x, wall.y], [wall.x + wall.w, wall.y]] as [number, number][];
+              const mx = (p1[0] + p2[0]) / 2, my = (p1[1] + p2[1]) / 2;
+              let bestIdx = 0, bestDist = Infinity;
+              for (let i = 0; i + 1 < pts.length; i++) {
+                const [ax, ay] = pts[i], [bx, by] = pts[i + 1];
+                const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy || 1;
+                const t = Math.max(0, Math.min(1, ((mx - ax) * dx + (my - ay) * dy) / len2));
+                const dist = Math.hypot(mx - (ax + t * dx), my - (ay + t * dy));
+                if (dist < bestDist) { bestDist = dist; bestIdx = i; }
+              }
+              const a = pts[bestIdx], b = pts[bestIdx + 1];
+              const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+              const ux = dx / len, uy = dy / len;
+              const t1 = ((p1[0] - a[0]) * ux + (p1[1] - a[1]) * uy);
+              const t2 = ((p2[0] - a[0]) * ux + (p2[1] - a[1]) * uy);
+              const lo = Math.max(0, Math.min(t1, t2)), hi = Math.min(len, Math.max(t1, t2));
+              const start: [number, number] = [+(a[0] + lo * ux).toFixed(2), +(a[1] + lo * uy).toFixed(2)];
+              const end: [number, number] = [+(a[0] + hi * ux).toFixed(2), +(a[1] + hi * uy).toFixed(2)];
+              const additions: MapObject[] = [];
+              if (bestIdx > 0) additions.push(wallSeg(wall.type, pts.slice(0, bestIdx + 1), wall.blockHeight));
+              if (lo > 0.05) additions.push(wallSeg(wall.type, [a, start], wall.blockHeight));
+              if (len - hi > 0.05) additions.push(wallSeg(wall.type, [end, b], wall.blockHeight));
+              if (bestIdx + 2 < pts.length) additions.push(wallSeg(wall.type, pts.slice(bestIdx + 1), wall.blockHeight));
+              const xs = [start[0], end[0]], ys = [start[1], end[1]];
+              const x = Math.min(...xs), y = Math.min(...ys);
+              if (kind === "door") {
+                additions.push({
+                  ...newObj("door", { x, y, w: Math.max(0.16, Math.max(...xs) - x), h: Math.max(0.16, Math.max(...ys) - y), points: [start, end] }),
+                  blockHeight: height,
+                });
+              }
+              const raised = kind === "window"
+                ? [{ x, y, w: Math.max(0.16, Math.max(...xs) - x), h: Math.max(0.16, Math.max(...ys) - y), layer, height, type: "window" as const }]
+                : [];
+              return {
+                ...d,
+                objects: [...d.objects.filter(o => o.id !== id), ...additions],
+                floors: raised.length
+                  ? d.floors.map(f => f.id === floorId ? { ...f, blocks: [...(f.blocks ?? []), ...raised] } : f)
+                  : d.floors,
+              };
+            });
+          }}
+          onReplaceBlock={(cell, pieces) => {
+            const ground = pieces.filter(p => p.layer === 0).map(p => {
+              const obj = newObj(p.type, { x: p.x, y: p.y, w: p.w, h: p.h });
+              return { ...obj, name: p.name ?? obj.name, block: !p.surface, blockHeight: p.height };
+            });
+            const raised = pieces.filter(p => p.layer > 0);
+            commit(d => ({
+              ...d,
+              objects: [
+                ...d.objects.filter(o => !(cell.layer === 0 && o.block && o.floorId === floorId && o.x === cell.x && o.y === cell.y)),
+                ...ground,
+              ],
+              floors: d.floors.map(f =>
+                f.id !== floorId
+                  ? f
+                  : {
+                      ...f,
+                      blocks: [
+                        ...(f.blocks ?? []).filter(b => !(cell.layer > 0 && b.x === cell.x && b.y === cell.y && b.layer === cell.layer)),
+                        ...raised,
+                      ],
+                    },
+              ),
+            }));
+          }} />
+      </Suspense>}
       <header className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
         <Link to="/" className="flex items-center gap-2 font-semibold tracking-tight">
           <span className="flex h-7 w-7 items-center justify-center rounded bg-primary text-primary-foreground"><Layers size={15} /></span>
@@ -1035,6 +1172,7 @@ function Editor() {
 
         {/* Lock Outline Toggle & Snap Toggle */}
         <div className="flex items-center gap-1.5">
+          <button className="btn" onClick={() => setWorld(true)}>First-person builder</button>
           <button
             className={`btn ${outlineLocked ? "border-amber-500/60 bg-amber-500/10 text-amber-400" : ""}`}
             onClick={() => {
@@ -1472,6 +1610,18 @@ function Editor() {
             </div>); })()}
           {selected && tool === "select" && !(selected.type === "outline" && outlineLocked) && !POINTLIKE.includes(selected.type) && selected.type !== "wall" ? (
             <div className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1.5 rounded border border-border bg-card/95 p-1 text-xs shadow-lg">
+              {!selected.block && (selected.type === "room" || selected.type === "lab" || selected.type === "restroom") && (() => {
+                const preset = selected.type === "room" ? "classroom" : selected.type;
+                return (
+                  <button className="btn" onClick={() => {
+                    const pieces = fittedFurniture(selected, preset, floorObjs);
+                    if (!pieces.length) { toast.info("No clear space for more furniture."); return; }
+                    const additions = pieces.map(p => ({ ...newObj(p.type, { x: p.x, y: p.y, w: p.w, h: p.h }), name: p.name!, block: true, blockHeight: p.height }));
+                    commit(d => ({ ...d, objects: [...d.objects, ...additions] }));
+                  }}>Fit {preset} preset</button>
+                );
+              })()}
+              {canFinishFloor(selected) && <button className="btn" title="Fill the exact footprint and consolidate matching floor tiles inside it" onClick={()=>commit(d=>finishFloor(d,selected.id))}>Finish floor to edges</button>}
               <span className="label px-1">Resize:</span>
               <button
                 className={`btn px-2 py-0.5 text-xs ${resizeMode === "box" ? "border-primary bg-primary/20 text-primary font-medium" : "text-muted-foreground"}`}
@@ -1939,6 +2089,17 @@ function Editor() {
               <div className="text-xs text-muted-foreground">
                 Selected: {Array.from(new Set(selectedObjs.map((o) => TYPE_LABEL[o.type]))).join(", ")}
               </div>
+              {matchRooms.length>1 && reference && <div className="space-y-2">
+                <label className="block text-xs">Match dimensions to
+                  <select className="input w-full" value={reference.id} onChange={e=>setReferenceId(e.target.value)}>
+                    {matchRooms.map(o=><option key={o.id} value={o.id}>{o.name || TYPE_LABEL[o.type]} ({o.w} &times; {o.h} m)</option>)}
+                  </select>
+                </label>
+                <button className="btn" onClick={()=>{
+                  const targets=new Set(matchRooms.filter(o=>o.id!==reference.id).map(o=>o.id));
+                  commit(d=>({...d,objects:d.objects.map(o=>targets.has(o.id) ? transformObj(o,o.x,o.y,reference.w,reference.h) : o)}));
+                }}>Match width and depth</button>
+              </div>}
               <div className="grid grid-cols-2 gap-2">
                 <button className="btn text-xs justify-center" onClick={copySel} title="Copy selected (Ctrl+C)">
                   <Copy size={13} /> Copy (Ctrl+C)

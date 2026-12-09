@@ -10,7 +10,10 @@ export type ObjType =
   | "escalator"
   | "ramp"
   | "entrance"
+  | "window"
+  | "urinal"
   | "wall"
+  | "glass_wall"
   | "door"
   | "obstacle"
   | "poi"
@@ -21,6 +24,13 @@ export interface MapObject {
   floorId: string;
   type: ObjType;
   name: string;
+  /** Ground-level cube placed in the first-person builder. */
+  block?: boolean;
+  blockHeight?: number;
+  /** Height of a continuous floor extruded from this object footprint, in meters. */
+  floorThickness?: number;
+  /** Indices of perimeter wall edges hidden in the 3D builder. */
+  hiddenWalls?: number[];
   category?: string;
   /** Custom fill color (hex, rgb, oklch, etc.) */
   color?: string;
@@ -49,10 +59,22 @@ export interface FloorOverlay {
   visible?: boolean;
 }
 
+export interface RaisedBlock {
+  w?: number;
+  h?: number;
+  height?: number;
+  x: number;
+  y: number;
+  layer: number;
+  type: ObjType;
+}
+
 export interface Floor {
   id: string;
   name: string;
   level: number;
+  /** Cubes above the navigation plane, measured in meters. */
+  blocks?: RaisedBlock[];
   overlay?: FloorOverlay;
 }
 
@@ -74,7 +96,10 @@ export const TYPE_LABEL: Record<ObjType, string> = {
   escalator: "Escalator",
   ramp: "Ramp",
   entrance: "Entrance / exit",
+  window: "Window",
+  urinal: "Urinal",
   wall: "Wall",
+  glass_wall: "Glass wall",
   door: "Door",
   obstacle: "Obstacle (blocked)",
   poi: "Point of interest",
