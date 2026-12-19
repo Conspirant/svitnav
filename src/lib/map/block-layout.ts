@@ -3,7 +3,7 @@ import type { ObjType } from "./types";
 export type Size = { w: number; h: number; height: number };
 export type Position = { x: number; y: number; layer: number };
 
-export type Piece = Size & Position & { type: ObjType; name?: string; surface?: boolean };
+export type Piece = Size & Position & { type: ObjType; name?: string; surface?: boolean; color?: string; windowStyle?: "office" };
 export const presets = {
   classroom: { name: "Classroom", w: 12, h: 9, height: 3 },
   lab: { name: "Teaching lab", w: 16, h: 12, height: 3.2 },
@@ -26,12 +26,17 @@ export const sizes: Partial<Record<ObjType, Size>> = {
   outline: { w: 4, h: 3, height: 0.05 },
   window: { w: 1.5, h: 0.16, height: 1.2 },
   urinal: { w: 0.48, h: 0.38, height: 1.05 },
-  wall: { w: 3, h: 0.2, height: 2.7 },
-  glass_wall: { w: 3, h: 0.16, height: 2.7 },
+  wall: { w: 3, h: 0.2, height: 3 },
+  glass_wall: { w: 3, h: 0.16, height: 3 },
   door: { w: 0.9, h: 0.15, height: 2.1 },
   corridor: { w: 2, h: 1, height: 0.1 },
   stairs: { w: 1.2, h: 0.3, height: 0.18 },
   obstacle: { w: 1.2, h: 0.6, height: 0.75 },
+  grounds: { w: 18, h: 12, height: 0.08 },
+  road: { w: 16, h: 8, height: 0.08 },
+  court: { w: 28, h: 15, height: 0.1 },
+  building: { w: 20, h: 14, height: 7.5 },
+  tree: { w: 3.8, h: 3.8, height: 5.2 },
 };
 export function overlaps(a: Size & Position, b: Size & Position) {
   const e = 0.00001;
@@ -190,4 +195,9 @@ export const colors: Record<ObjType, string> = {
   window: "#8cd3e1",
   urinal: "#e1ecee",
   glass_wall: "#7ec8db",
+  grounds: "#38693b",
+  road: "#2c3742",
+  court: "#2d547a",
+  building: "#7f2c4a",
+  tree: "#3d733c",
 };

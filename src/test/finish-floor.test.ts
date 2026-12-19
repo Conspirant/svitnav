@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { finishFloor, fittedFurniture } from "@/lib/map/finish-floor";
+import { finishFloor, fittedFurniture, joinWalls, footprintFromWalls, mergeAreas } from "@/lib/map/finish-floor";
 import type { MapDoc, MapObject } from "@/lib/map/types";
 
 const entrance: MapObject = {
@@ -96,4 +96,32 @@ it("fits full-size benches throughout the mapped lab and skips already placed be
     block: true,
   }));
   expect(fittedFurniture(lab, "lab", [lab, ...placed])).toHaveLength(0);
+});
+
+it("joins connected walls and derives an enclosed room footprint", () => {
+  const w1: MapObject = { id: "w1", name: "Wall", type: "wall", floorId: "g", x: 0, y: 0, w: 6, h: 0.2, points: [[0, 0], [6, 0]] };
+  const w2: MapObject = { id: "w2", name: "Wall", type: "wall", floorId: "g", x: 6, y: 0, w: 0.2, h: 4, points: [[6.1, 0.1], [6, 4]] };
+  const w3: MapObject = { id: "w3", name: "Wall", type: "wall", floorId: "g", x: 0, y: 4, w: 6, h: 0.2, points: [[6, 4], [0, 4]] };
+  const w4: MapObject = { id: "w4", name: "Wall", type: "wall", floorId: "g", x: 0, y: 0, w: 0.2, h: 4, points: [[0, 4], [0, 0]] };
+
+  const joined = joinWalls([w1, w2, w3, w4]);
+  expect(joined).toHaveLength(1);
+  expect(joined[0].points).toHaveLength(5);
+
+  const fp = footprintFromWalls([w1, w2, w3, w4]);
+  expect(fp.x).toBe(0);
+  expect(fp.y).toBe(0);
+  expect(fp.w).toBe(6);
+  expect(fp.h).toBe(4);
+  expect(fp.points).toHaveLength(4);
+});
+
+it("merges adjacent same-type area blocks into a single polygon", () => {
+  const a: MapObject = { id: "a", name: "Lobby", type: "lobby", floorId: "g", block: true, blockHeight: 0.1, x: 0, y: 0, w: 2, h: 2 };
+  const b: MapObject = { id: "b", name: "Lobby", type: "lobby", floorId: "g", block: true, blockHeight: 0.1, x: 2, y: 0, w: 2, h: 1 };
+  const merged = mergeAreas([a, b]);
+  expect(merged).not.toBeNull();
+  expect(merged!.block).toBeUndefined();
+  expect(merged!.floorThickness).toBe(0.1);
+  expect(merged!.points).toHaveLength(6);
 });

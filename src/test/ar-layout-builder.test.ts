@@ -94,6 +94,8 @@ describe("ArLayoutBuilder", () => {
       deltaYawRad: 0,
       forwardSpeedMps: 0,
       estimatedCorridorWidthM: 2.6,
+      wallDistanceM: null,
+      baseboardYNorm: null,
       vanishingPoint: { x: 0.5, y: 0.48 },
       processTimeMs: 1.5,
     };

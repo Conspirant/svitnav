@@ -1,4 +1,4 @@
-import { center, CONNECTORS, HAS_STEPS, WALKABLE, type MapDoc, type MapObject, type ObjType } from "./types";
+import { center, CONNECTORS, HAS_STEPS, SITE_TYPES, WALKABLE, type MapDoc, type MapObject, type ObjType } from "./types";
 
 const RES = 0.5; // meters per grid cell
 const COST: Record<string, number> = { stairs: 12, escalator: 10, ramp: 14, elevator: 18 };
@@ -80,9 +80,11 @@ export function buildGraph(doc: MapDoc): Graph | null {
   if (!doc.objects.length) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const o of doc.objects) {
+    if (SITE_TYPES.includes(o.type)) continue;
     minX = Math.min(minX, o.x); minY = Math.min(minY, o.y);
     maxX = Math.max(maxX, o.x + o.w); maxY = Math.max(maxY, o.y + o.h);
   }
+  if (!Number.isFinite(minX)) return null;
   minX -= 1; minY -= 1; maxX += 1; maxY += 1;
   const cols = Math.ceil((maxX - minX) / RES), rows = Math.ceil((maxY - minY) / RES);
   const N = cols * rows;

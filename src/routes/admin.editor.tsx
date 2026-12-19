@@ -1,4 +1,14 @@
-import { canFinishFloor, finishFloor, fittedFurniture } from "@/lib/map/finish-floor";
+import { alignSvitTrace } from "@/lib/map/align-svit-trace";
+import { windowOverlapsOpening } from "@/components/map/window-placement";
+import { INTERIOR_ELEMENTS } from "@/lib/map/interior-elements";
+import { entranceFacade, entranceFootprint } from "@/lib/map/entrance-facade";
+import { wallDoorOpening } from "@/components/map/door-opening";
+import { canCloseAreaSeams, closeAreaSeams, nearbyAreaEdge } from "@/lib/map/area-edges";
+import { attachFixture, fixtureEdges, linkedDestinations, type MapIssue } from "@/lib/map/editor-checks";
+import { useRoutePreview } from "@/lib/map/use-route-preview";
+import { EDITOR_LAYERS, RoutePreviewControls, snapAxis } from "@/components/map/editor-tools";
+import { pointsToSmoothPath } from "@/lib/map/pathfind";
+import { canFinishFloor, finishFloor, fittedFurniture, joinWalls, footprintFromWalls, mergeAreas } from "@/lib/map/finish-floor";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -6,13 +16,15 @@ import {
   LayoutGrid, Bath, ChevronsUp, TrendingUp, LogIn, Ban, Type, Info, RotateCw, RotateCcw, Expand, Shrink,
   Save, Upload, Download, Rocket, Undo2, Redo2, Copy, Trash2, Plus, Maximize, ZoomIn, ZoomOut, Eye, EyeOff, Layers,
   Lock, Unlock, Magnet, Grid3X3, CheckCircle2, Clock, Loader2, AlertTriangle, FlaskConical, Palette,
-  Image as ImageIcon, SlidersHorizontal, Ruler, Crosshair, Camera,
+  Image as ImageIcon, SlidersHorizontal, Ruler, Crosshair, Camera, Trees, Route as RouteIcon, Trophy, Building2, Sprout,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { GridPattern, ObjectShape, sortForRender } from "@/components/map/shapes";
+import { CampusGrounds2D } from "@/components/map/CampusGrounds2D";
+import { buildSvitCampusSite } from "@/components/map/campus-grounds";
 import { useViewport } from "@/components/map/viewport";
-import { bboxOf, CONNECTORS, emptyDoc, TYPE_LABEL, uid, type Floor, type FloorOverlay, type MapDoc, type MapObject, type ObjType } from "@/lib/map/types";
+import { bboxOf, CONNECTORS, emptyDoc, SITE_TYPES, TYPE_LABEL, uid, type Floor, type FloorOverlay, type MapDoc, type MapObject, type ObjType } from "@/lib/map/types";
 import { processOverlayImage, calculateInitialOverlayBounds, fitOverlayToBounds, calibrateOverlayScale } from "@/lib/map/overlay";
 import { sampleDoc } from "@/lib/map/sample";
 import { loadDraft, publishDoc, saveDraft } from "@/lib/map/store";
@@ -51,9 +63,14 @@ const TOOLS: ToolDef[] = [
   { id: "ramp", icon: TrendingUp, key: "m", label: "Ramp", how: "Drag on both levels it connects; same Link ID on both. For a ramp on one floor, just leave it unlinked.", nav: "Walkable, step-free floor connection." },
   { id: "poi", icon: MapPin, key: "p", label: "Point of interest", how: "Click/drag to drop a pin: ATM, water cooler, notice board, help desk… Place it on a walkable area.", nav: "Searchable. Routes lead to the nearest walkable spot." },
   { id: "label", icon: Type, key: "a", label: "Text label", how: "Drag a box, then type the text in Name (e.g. \"BLOCK A\", \"Parking\"). Text size follows box height.", nav: "Visual only — not walkable, not searchable." },
+  { id: "grounds", icon: Sprout, key: "g", label: "Grounds / lawn", how: "Drag a rectangle for lawns, gardens or playground areas. Set category to Playground in the inspector for pitch markings.", nav: "Visual site layer — not walkable, won't affect indoor routing." },
+  { id: "road", icon: RouteIcon, key: "j", label: "Campus road", how: "Drag a road strip (or switch shape to Polygon for curved bends). Centerlines auto-render in 2D and 3D.", nav: "Visual site layer — outside the college building." },
+  { id: "court", icon: Trophy, key: "u", label: "Sports court", how: "Drag a rectangle (e.g. 28 × 15 m). Renders painted keys, arcs and twin 3D basketball hoops along the longer side.", nav: "Visual site layer — rendered identically in 2D and 3D." },
+  { id: "building", icon: Building2, key: "h", label: "Campus building", how: "Drag surrounding campus blocks (labs, canteen, hostels). Adjust 3D height and color in the right inspector.", nav: "Visual site layer — solid 3D massing outside the main college." },
+  { id: "tree", icon: Trees, key: "y", label: "Tree / palm", how: "Click/drag to place trees or palms. Toggle Leafy / Palm in the right inspector.", nav: "Visual site layer — instanced in 3D for smooth FPS." },
 ];
-const RECT_TOOLS: Tool[] = ["room", "lab", "corridor", "lobby", "restroom", "entrance", "door", "obstacle", "stairs", "elevator", "escalator", "ramp", "label"];
-const DEFAULT_NAME: Partial<Record<ObjType, string>> = { room: "Room", lab: "Lab", corridor: "Corridor", lobby: "Lobby", restroom: "Restroom", entrance: "Entrance", stairs: "Stairs", elevator: "Lift", escalator: "Escalator", ramp: "Ramp", label: "Label" };
+const RECT_TOOLS: Tool[] = ["room", "lab", "corridor", "lobby", "restroom", "entrance", "door", "obstacle", "stairs", "elevator", "escalator", "ramp", "label", "grounds", "road", "court", "building", "tree"];
+const DEFAULT_NAME: Partial<Record<ObjType, string>> = { room: "Room", lab: "Lab", corridor: "Corridor", lobby: "Lobby", restroom: "Restroom", entrance: "Entrance", stairs: "Stairs", elevator: "Lift", escalator: "Escalator", ramp: "Ramp", label: "Label", grounds: "Lawn", road: "Road", court: "Basketball Court", building: "Block", tree: "Tree" };
 const CONN_PREFIX: Partial<Record<ObjType, string>> = { stairs: "S", elevator: "E", escalator: "X", ramp: "R" };
 
 const COLOR_PRESETS = [
@@ -160,6 +177,12 @@ function Editor() {
   const [outlineLocked, setOutlineLocked] = useState(true);
   const [snapping, setSnapping] = useState(true);
   const [world, setWorld] = useState(false);
+  const [walkMode, setWalkMode] = useState(false);
+  const [walkArrival, setWalkArrival] = useState<string>();
+  const [validation, setValidation] = useState<{ doc: MapDoc; issues: MapIssue[] }>();
+  const [validating, setValidating] = useState(false);
+  const docRef = useRef(doc);
+  docRef.current = doc;
   const [showGrid, setShowGrid] = useState(true);
 
   // Autosave status
@@ -178,11 +201,10 @@ function Editor() {
   const polyMode = tool === "wall" || tool === "outline" || (RECT_TOOLS.includes(tool) && shape === "poly");
   const past = useRef<MapDoc[]>([]);
   const future = useRef<MapDoc[]>([]);
-  const svgRef = useRef<SVGSVGElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const space = useRef(false);
   const clipboard = useRef<MapObject[]>([]);
-  const { view, setView, toWorld, fit, zoomBy } = useViewport(svgRef);
+  const { svgRef, view, setView, toWorld, fit, zoomBy } = useViewport();
 
   // Overlay state
   const [overlayAdjustMode, setOverlayAdjustMode] = useState(false);
@@ -198,9 +220,49 @@ function Editor() {
   useEffect(() => {
     loadDraft()
       .then(({ id, doc }) => {
-        const d = doc ?? sampleDoc();
+        let d = doc ?? sampleDoc();
+        let seeded = false;
+        const ground = [...d.floors].sort((a, b) => a.level - b.level)[0];
+        if (d.objects.some((o) => o.type === "label" && /u\.?a\.?e\.?\s*here/i.test(o.name))) {
+          d = {
+            ...d,
+            objects: d.objects.filter((o) => !(o.type === "label" && /u\.?a\.?e\.?\s*here/i.test(o.name))),
+          };
+          seeded = true;
+        }
+        if (
+          ground &&
+          d.objects.some((o) => o.openToSky) &&
+          !d.objects.some((o) => SITE_TYPES.includes(o.type))
+        ) {
+          d = { ...d, objects: [...d.objects, ...buildSvitCampusSite(ground.id)] };
+          seeded = true;
+        }
+        // Upgrade older saved Civil / Mech Laboratory site block to 3-floor SVFC Block with SVIT exterior.
+        if (
+          d.objects.some(
+            (o) => o.type === "building" && /civil\s*\/\s*mech/i.test(o.name) && o.category !== "svit",
+          )
+        ) {
+          d = {
+            ...d,
+            objects: d.objects.map((o) =>
+              o.type === "building" && /civil\s*\/\s*mech/i.test(o.name)
+                ? {
+                    ...o,
+                    name: "Civil / Mech Lab · SVFC Block",
+                    color: "#f3e4c9",
+                    blockHeight: 11.4,
+                    category: "svit",
+                  }
+                : o,
+            ),
+          };
+          seeded = true;
+        }
         setDraftId(id); setDocRaw(d); setFloorId(d.floors[0]?.id ?? "");
-        if (!doc) setDirty(true);
+        if (!doc || seeded) setDirty(true);
+        if (seeded) toast.success("Loaded editable SVIT campus site objects on Ground floor.");
         setTimeout(() => fit(d.objects.filter((o) => o.floorId === d.floors[0]?.id)), 30);
       })
       .catch((e) => { toast.error("Could not load the map: " + e.message); const d = sampleDoc(); setDocRaw(d); setFloorId(d.floors[0].id); });
@@ -256,7 +318,7 @@ function Editor() {
     const targets = doc.objects.filter((x) => selectedIds.includes(x.id));
     if (!targets.length) return;
     const copies = targets.map((o) =>
-      transformObj({ ...o, id: uid(), name: o.name ? o.name + " copy" : "" }, snapVal(o.x + 1), snapVal(o.y + 1), o.w, o.h)
+      transformObj({ ...o, id: uid() }, snapVal(o.x + 1), snapVal(o.y + 1), o.w, o.h)
     );
     commit((d) => ({ ...d, objects: [...d.objects, ...copies] }));
     setSelectedIds(copies.map((c) => c.id));
@@ -275,7 +337,7 @@ function Editor() {
     if (!clipboard.current.length || !doc) return;
     const pasted = clipboard.current.map((o) =>
       transformObj(
-        { ...o, id: uid(), floorId, name: o.name ? `${o.name} copy` : "" },
+        { ...o, id: uid(), floorId },
         snapVal(o.x + 1),
         snapVal(o.y + 1),
         o.w,
@@ -311,10 +373,59 @@ function Editor() {
   };
 
   const floorObjs = useMemo(() => sortForRender(doc?.objects.filter((o) => o.floorId === floorId) ?? []), [doc, floorId]);
+  const [routeStart, setRouteStart] = useState("");
+  const [routeEnd, setRouteEnd] = useState("");
+  const [smart, setSmart] = useState(true);
+  const [guide, setGuide] = useState<{ x?: number; y?: number }>({});
+  const [hidden, setHidden] = useState<ObjType[]>([]);
+  const [locked, setLocked] = useState<ObjType[]>([]);
+  const [placingPreset, setPlacingPreset] = useState<MapObject | null>(null);
+  const [presets, setPresets] = useState<MapObject[]>([]);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("room-presets") ?? "[]");
+      if (Array.isArray(saved)) setPresets(saved);
+    }
+    catch { setPresets([]); }
+  }, []);
+  const savePresets = (next: MapObject[]) => {
+    setPresets(next);
+    try { localStorage.setItem("room-presets", JSON.stringify(next)); }
+    catch { toast.error("Could not save presets to browser storage"); }
+  };
+  const visibleObjects = floorObjs.filter((o) => !hidden.includes(o.type));
+  const isLocked = (o: MapObject) => locked.includes(o.type) || (o.type === "outline" && outlineLocked);
+  const route = useRoutePreview(doc, routeStart, routeEnd, false, 180);
+  const legs = useMemo(() => route?.legs.filter((leg) => leg.floorId === floorId), [route, floorId]);
+  const arrange = (axis: "x" | "y", space: boolean) => {
+    const size = axis === "x" ? "w" : "h";
+    const targets = visibleObjects.filter((o) => selectedIds.includes(o.id) && !isLocked(o)).sort((a, b) => a[axis] - b[axis]);
+    if (targets.length < (space ? 3 : 2)) return;
+    const start = targets[0][axis];
+    const end = Math.max(...targets.map((o) => o[axis] + o[size]));
+    const gap = (end - start - targets.reduce((total, o) => total + o[size], 0)) / (targets.length - 1);
+    let position = start;
+    const updates = new Map(targets.map((o) => {
+      const next = space ? position : start;
+      position += o[size] + gap;
+      return [o.id, transformObj(o, axis === "x" ? next : o.x, axis === "y" ? next : o.y, o.w, o.h)];
+    }));
+    commit((d) => ({ ...d, objects: d.objects.map((o) => updates.get(o.id) ?? o) }));
+  };
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedObjs = useMemo(() => doc?.objects.filter((o) => selectedIdSet.has(o.id)) ?? [], [doc, selectedIdSet]);
   const [referenceId,setReferenceId]=useState("");
+  const [wallRoomType, setWallRoomType] = useState<ObjType>("room");
+  const [wallRoomName, setWallRoomName] = useState("");
   const matchRooms=selectedObjs.filter(o=>!o.block && o.floorId===floorId && (o.type==="room" || o.type==="lab"));
+  const selectedWalls = selectedObjs.filter(o => o.floorId === floorId && (o.type === "wall" || o.type === "glass_wall"));
+  const mergeableAreas = useMemo(() => {
+    const allowed = new Set<ObjType>(["corridor", "lobby", "entrance", "room", "lab", "restroom"]);
+    const areas = selectedObjs.filter(o => o.floorId === floorId && allowed.has(o.type) && !o.points?.length);
+    if (areas.length < 2) return [];
+    const kind = areas[0].type;
+    return areas.every(a => a.type === kind) ? areas : [];
+  }, [selectedObjs, floorId]);
   const reference=matchRooms.find(o=>o.id===referenceId) ?? matchRooms[0];
   const selected = selectedObjs.length === 1 ? selectedObjs[0] : null;
 
@@ -394,9 +505,34 @@ function Editor() {
     catch (e: any) { setAutoSaveStatus("error"); toast.error("Save failed: " + e.message); } finally { setBusy(false); }
   };
 
-  const publish = async () => {
-    if (!doc) return; setBusy(true);
+  const checkDraft = async (draft: MapDoc) => {
+    setValidating(true);
     try {
+      const worker = new Worker(new URL("../lib/map/navigation.worker.ts", import.meta.url), { type: "module" });
+      try {
+        const issues = await new Promise<MapIssue[]>((resolve, reject) => {
+          worker.onmessage = ({ data }) => data.error ? reject(new Error("Validation failed")) : resolve(data.issues);
+          worker.onerror = () => reject(new Error("Validation worker failed"));
+          worker.postMessage({ id: 1, doc: draft, validate: true });
+        });
+        if (draft !== docRef.current) return undefined;
+        setValidation({ doc: draft, issues });
+        return issues;
+      } finally { worker.terminate(); }
+    } catch {
+      toast.error("Could not validate the map. Try again.");
+      return undefined;
+    } finally { setValidating(false); }
+  };
+
+  const publish = async (reviewed = false) => {
+    if (!doc || validating) return;
+    setBusy(true);
+    try {
+      if (!reviewed || validation?.doc !== doc) {
+        const findings = await checkDraft(doc);
+        if (!findings || findings.length) return;
+      }
       const id = await saveDraft(draftId, doc); setDraftId(id); setDirty(false); setAutoSaveStatus("saved"); setLastSaved(new Date());
       await publishDoc(doc); toast.success("Published — students now see this map");
     } catch (e: any) { toast.error("Publish failed: " + e.message); } finally { setBusy(false); }
@@ -405,7 +541,16 @@ function Editor() {
   const newObj = (type: ObjType, geo: Pick<MapObject, "x" | "y" | "w" | "h"> & { points?: [number, number][] }): MapObject => {
     const n = (doc?.objects.filter((o) => o.type === type).length ?? 0) + 1;
     const name = DEFAULT_NAME[type] ? `${DEFAULT_NAME[type]} ${n}` : "";
-    return { id: uid(), floorId, type, name, ...geo, connector: CONN_PREFIX[type] ? `${CONN_PREFIX[type]}${n}` : undefined };
+    return {
+      id: uid(),
+      floorId,
+      type,
+      name,
+      ...geo,
+      connector: CONN_PREFIX[type] ? `${CONN_PREFIX[type]}${n}` : undefined,
+      ...(type === "building" ? { blockHeight: 7.5 } : {}),
+      ...(type === "tree" ? { category: "leafy" } : {}),
+    };
   };
 
   const createPresetDoor = useCallback((targetRoom?: MapObject, atPoint?: [number, number], side?: "auto" | "left" | "right" | "top" | "bottom"): MapObject | null => {
@@ -557,7 +702,7 @@ function Editor() {
     if (mod && e.key.toLowerCase() === "v") { e.preventDefault(); pasteSel(); return; }
     if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSel(); return; }
     if (e.key === "Delete" || e.key === "Backspace") { deleteSel(); return; }
-    if (e.key === "Escape") { setPoly([]); setSelectedIds([]); setTool("select"); return; }
+    if (e.key === "Escape") { setPlacingPreset(null); setPoly([]); setSelectedIds([]); setTool("select"); return; }
     if (e.key === "Enter") { finishPoly(); return; }
     if (selectedIds.length > 0 && e.key.startsWith("Arrow")) {
       e.preventDefault();
@@ -567,7 +712,7 @@ function Editor() {
       commit((d) => ({
         ...d,
         objects: d.objects.map((o) =>
-          selectedIds.includes(o.id) && !(o.type === "outline" && outlineLocked)
+          selectedIds.includes(o.id) && !isLocked(o)
             ? transformObj(o, snapVal(o.x + dx), snapVal(o.y + dy), o.w, o.h)
             : o
         ),
@@ -601,12 +746,29 @@ function Editor() {
     window.addEventListener("beforeunload", h); return () => window.removeEventListener("beforeunload", h);
   }, [dirty]);
 
+  const snapAreaPoint = (x: number, y: number, ignore?: string): [number, number] => {
+    const neighbors = smart ? visibleObjects.filter((o) => o.id !== ignore && (o.type === "outline" || canCloseAreaSeams(o))) : [];
+    const tolerance = 7 / Math.max(0.5, view.k);
+    return [
+      nearbyAreaEdge(neighbors, "x", x, y, tolerance) ?? snapVal(x),
+      nearbyAreaEdge(neighbors, "y", y, x, tolerance) ?? snapVal(y),
+    ];
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
     if (!doc) return;
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const [wx, wy] = toWorld(e.clientX, e.clientY);
     if (e.button === 1 || e.button === 2 || space.current || e.ctrlKey || e.metaKey) {
       setDrag({ mode: "pan", sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y });
+      return;
+    }
+    if (placingPreset && e.button === 0) {
+      const { w, h } = placingPreset;
+      const object = transformObj({ ...placingPreset, id: uid(), floorId }, snapVal(wx - w / 2), snapVal(wy - h / 2), w, h);
+      commit((d) => ({ ...d, objects: [...d.objects, object] }));
+      setSelectedIds([object.id]);
+      setPlacingPreset(null);
       return;
     }
     const target = e.target as Element;
@@ -687,11 +849,7 @@ function Editor() {
         if (handle[0] === "m") { const a = pts[i], b = pts[(i + 1) % pts.length]; pts.splice(i + 1, 0, [r2((a[0] + b[0]) / 2), r2((a[1] + b[1]) / 2)]); vi = i + 1; }
         const orig = { ...selected, points: pts, ...bboxOf(pts) };
         commit((d) => ({ ...d, objects: d.objects.map((x) => (x.id === selected.id ? orig : x)) }), false);
-        // Capture children for proportional scaling when vertex-dragging an outline
-        const vertChildren = selected.type === "outline"
-          ? doc.objects.filter((o) => o.floorId === floorId && o.type !== "outline" && o.id !== selected.id).map((o) => ({ ...o }))
-          : undefined;
-        setDrag({ mode: "vertex", i: vi, orig, children: vertChildren }); return;
+        setDrag({ mode: "vertex", i: vi, orig }); return;
       }
       if (handle && selected) {
         let ax = selected.x;
@@ -704,18 +862,14 @@ function Editor() {
         else if (handle.includes("s")) ay = selected.y;
         else ay = selected.y;
 
-        // When resizing an outline, capture all non-outline floor objects as children for proportional scaling
-        const resizeChildren = selected.type === "outline"
-          ? doc.objects.filter((o) => o.floorId === floorId && o.type !== "outline" && o.id !== selected.id).map((o) => ({ ...o }))
-          : undefined;
-        snapshot(); setDrag({ mode: "resize", anchor: [ax, ay], orig: selected, handle, children: resizeChildren }); return;
+        snapshot(); setDrag({ mode: "resize", anchor: [ax, ay], orig: selected, handle }); return;
       }
 
       const id = target.closest("[data-id]")?.getAttribute("data-id");
       const o = id ? doc.objects.find((x) => x.id === id) : null;
 
       // Handle clicking an object
-      if (o && !(o.type === "outline" && outlineLocked)) {
+      if (o && !isLocked(o)) {
         if (e.shiftKey) {
           // Toggle this object in multi-selection
           const next = selectedIds.includes(o.id)
@@ -723,7 +877,7 @@ function Editor() {
             : [...selectedIds, o.id];
           setSelectedIds(next);
           if (next.includes(o.id)) {
-            const targets = doc.objects.filter((x) => next.includes(x.id) && !(x.type === "outline" && outlineLocked));
+            const targets = doc.objects.filter((x) => next.includes(x.id) && !isLocked(x));
             snapshot();
             setDrag({ mode: "move", wx, wy, origs: targets.map((x) => ({ ...x })) });
           }
@@ -733,7 +887,7 @@ function Editor() {
         // Without shift:
         if (selectedIds.includes(o.id) && selectedIds.length > 1) {
           // Clicked inside already multi-selected items -> start moving all of them together
-          const targets = doc.objects.filter((x) => selectedIds.includes(x.id) && !(x.type === "outline" && outlineLocked));
+          const targets = doc.objects.filter((x) => selectedIds.includes(x.id) && !isLocked(x));
           snapshot();
           setDrag({ mode: "move", wx, wy, origs: targets.map((x) => ({ ...x })) });
           return;
@@ -767,7 +921,8 @@ function Editor() {
       return;
     }
     if (RECT_TOOLS.includes(tool)) {
-      setDrag({ mode: "draw", start: [snapVal(wx), snapVal(wy)], cur: [snapVal(wx), snapVal(wy)] });
+      const start = tool === "door" || tool === "label" ? [snapVal(wx), snapVal(wy)] as [number, number] : snapAreaPoint(wx, wy);
+      setDrag({ mode: "draw", start, cur: start });
     }
   };
 
@@ -778,20 +933,25 @@ function Editor() {
     if (drag.mode === "pan") {
       setView((v) => ({ ...v, x: drag.vx + e.clientX - drag.sx, y: drag.vy + e.clientY - drag.sy }));
     } else if (drag.mode === "move") {
-      const dx = snapVal(wx - drag.wx);
-      const dy = snapVal(wy - drag.wy);
+      const others = smart ? visibleObjects.filter((o) => !drag.origs.some((source) => source.id === o.id)) : [];
+      const x = snapAxis(drag.origs, others, "x", wx - drag.wx, 7 / view.k);
+      const y = snapAxis(drag.origs, others, "y", wy - drag.wy, 7 / view.k);
+      setGuide({ x: x.guide, y: y.guide });
+      const dx = x.guide === undefined ? snapVal(wx - drag.wx) : x.offset;
+      const dy = y.guide === undefined ? snapVal(wy - drag.wy) : y.offset;
       commit((d) => ({
         ...d,
-        objects: d.objects.map((x) => {
-          const orig = drag.origs.find((o) => o.id === x.id);
-          if (orig) return transformObj(orig, snapVal(orig.x + dx), snapVal(orig.y + dy), orig.w, orig.h);
-          return x;
+        objects: d.objects.map((object) => {
+          const orig = drag.origs.find((o) => o.id === object.id);
+          if (orig) return transformObj(orig, x.guide === undefined ? snapVal(orig.x + dx) : orig.x + dx, y.guide === undefined ? snapVal(orig.y + dy) : orig.y + dy, orig.w, orig.h);
+          return object;
         }),
       }), false);
     } else if (drag.mode === "box-select") {
       setDrag({ ...drag, cur: [wx, wy] });
     } else if (drag.mode === "resize") {
-      const [ax, ay] = drag.anchor; const px = snapVal(wx), py = snapVal(wy);
+      const [ax, ay] = drag.anchor;
+      const [px, py] = canCloseAreaSeams(drag.orig) ? snapAreaPoint(wx, wy, drag.orig.id) : [snapVal(wx), snapVal(wy)];
       const hType = drag.handle || "";
       let nx = Math.min(ax, px), ny = Math.min(ay, py);
       let nw = Math.max(0.5, Math.abs(px - ax)), nh = Math.max(0.5, Math.abs(py - ay));
@@ -821,7 +981,34 @@ function Editor() {
         return { ...d, objects: objs };
       }, false);
     } else if (drag.mode === "vertex") {
-      const pts = drag.orig.points!.map((p, j) => (j === drag.i ? [snapVal(wx), snapVal(wy)] : p) as [number, number]);
+      let sx = snapVal(wx), sy = snapVal(wy);
+      const tol = Math.max(0.35, 10 / view.k);
+      let bestDist = tol;
+      for (const o of floorObjs) {
+        if (o.id === drag.orig.id || POINTLIKE.includes(o.type)) continue;
+        const oPts = cornersOf(o);
+        for (const vp of oPts) {
+          const d = Math.hypot(wx - vp[0], wy - vp[1]);
+          if (d < bestDist) { bestDist = d; sx = vp[0]; sy = vp[1]; }
+        }
+      }
+      if (bestDist === tol) {
+        for (const o of floorObjs) {
+          if (o.id === drag.orig.id || POINTLIKE.includes(o.type)) continue;
+          const oPts = cornersOf(o);
+          const closed = o.type !== "wall" && o.type !== "glass_wall";
+          for (let k = 0; k < (closed ? oPts.length : oPts.length - 1); k++) {
+            const a = oPts[k], b = oPts[(k + 1) % oPts.length];
+            const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+            if (len2 < 1e-6) continue;
+            const t = Math.max(0, Math.min(1, ((wx - a[0]) * dx + (wy - a[1]) * dy) / len2));
+            const px = a[0] + t * dx, py = a[1] + t * dy;
+            const d = Math.hypot(wx - px, wy - py);
+            if (d < bestDist) { bestDist = d; sx = r2(px); sy = r2(py); }
+          }
+        }
+      }
+      const pts = drag.orig.points!.map((p, j) => (j === drag.i ? [sx, sy] : p) as [number, number]);
       const newBbox = bboxOf(pts);
       commit((d) => {
         let objs = d.objects.map((x) => (x.id === drag.orig.id ? { ...x, points: pts, ...newBbox } : x));
@@ -846,7 +1033,7 @@ function Editor() {
       deg = e.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg);
       commit((d) => ({ ...d, objects: d.objects.map((x) => (x.id === drag.orig.id ? rotateObj(drag.orig, deg, drag.c[0], drag.c[1]) : x)) }), false);
     } else if (drag.mode === "draw") {
-      setDrag({ ...drag, cur: [snapVal(wx), snapVal(wy)] });
+      setDrag({ ...drag, cur: tool === "door" || tool === "label" ? [snapVal(wx), snapVal(wy)] : snapAreaPoint(wx, wy) });
     } else if (drag.mode === "overlay-move") {
       const dx = snapVal(wx - drag.wx);
       const dy = snapVal(wy - drag.wy);
@@ -882,8 +1069,8 @@ function Editor() {
       const w = Math.abs(x1 - x0), h = Math.abs(y1 - y0);
       if (w >= 0.3 || h >= 0.3) {
         // Select all objects intersecting or enclosed in box
-        const hits = floorObjs
-          .filter((o) => !(o.type === "outline" && outlineLocked) && (o.x < x + w && o.x + o.w > x && o.y < y + h && o.y + o.h > y))
+        const hits = visibleObjects
+          .filter((o) => !isLocked(o) && (o.x < x + w && o.x + o.w > x && o.y < y + h && o.y + o.h > y))
           .map((o) => o.id);
         if (drag.shift) {
           setSelectedIds(Array.from(new Set([...drag.initialSel, ...hits])));
@@ -921,7 +1108,7 @@ function Editor() {
         const json = JSON.parse(text);
         if (json.floors && json.objects) {
           if (!confirm("This file is a full SVIT NAV map. Replace the current map with it?")) return;
-          commit(() => json as MapDoc); setFloorId(json.floors[0]?.id); setTimeout(() => fit(json.objects), 30);
+          commit(() => alignSvitTrace(json as MapDoc)); setFloorId(json.floors[0]?.id); setTimeout(() => fit(json.objects), 30);
           toast.success("Map replaced"); return;
         }
         objs = importGeoJSON(doc, json, floorId);
@@ -1001,7 +1188,7 @@ function Editor() {
 
   if (!doc) return <div className="flex h-screen items-center justify-center text-muted-foreground">Loading map…</div>;
 
-  const list = floorObjs.filter((o) => o.type !== "wall" && (o.name || TYPE_LABEL[o.type]).toLowerCase().includes(filter.toLowerCase())).reverse();
+  const list = visibleObjects.filter((o) => !isLocked(o)).filter((o) => o.type !== "wall" && (o.name || TYPE_LABEL[o.type]).toLowerCase().includes(filter.toLowerCase())).reverse();
   const drawRect = drag?.mode === "draw" ? {
     x: Math.min(drag.start[0], drag.cur[0]),
     y: Math.min(drag.start[1], drag.cur[1]),
@@ -1017,17 +1204,111 @@ function Editor() {
     dist: Math.hypot(snapVal(cursor[0]) - poly[poly.length - 1][0], snapVal(cursor[1]) - poly[poly.length - 1][1]),
   } : null;
 
+  const showRouteFloor = (id: string) => {
+    setFloorId(id);
+    setSelectedIds([]);
+    setPoly([]);
+  };
+  const entranceModel = selected?.type === "entrance" && selected.facade?.enabled !== false
+    ? entranceFacade(selected, doc.floors) : null;
+  const fixture = selected && (selected.type === "door" || selected.type === "window") ? selected : null;
+  const wallEdges = fixture ? fixtureEdges(floorObjs, floorId) : [];
+  const hostEdge = wallEdges.find((edge) => edge.id === fixture?.fixtureEdge);
+  const fixtureWidth = fixture?.points?.length === 2
+    ? Math.hypot(fixture.points[1][0] - fixture.points[0][0], fixture.points[1][1] - fixture.points[0][1])
+    : fixture ? Math.max(fixture.w, fixture.h) : 0;
+  const routeControls = <RoutePreviewControls doc={doc} start={routeStart} end={routeEnd} route={route}
+    setStart={(id) => { setRouteStart(id); const place = doc.objects.find((o) => o.id === id); if (place) showRouteFloor(place.floorId); }}
+    setEnd={setRouteEnd} onFloor={showRouteFloor} />;
   return (
-    <div className="flex h-screen flex-col bg-background text-foreground">
+    <div className="flex h-dvh min-h-0 flex-col overflow-clip bg-background text-foreground">
       <Toaster />
+      <div className="flex max-h-[30dvh] shrink-0 flex-wrap items-start gap-2 overflow-y-auto overscroll-contain p-1">
+        <button className="btn" disabled={validating || busy} onClick={() => void checkDraft(doc)}>
+          {validating ? "Checking map?" : "Validate draft"}
+        </button>
+        {validation?.doc === doc && <details open className="max-h-52 max-w-md overflow-auto rounded border p-2 text-sm">
+          <summary>{validation.issues.length ? `${validation.issues.length} map issues` : "No issues found"}</summary>
+          {validation.issues.map((issue, index) => <button key={index} className="block w-full rounded px-2 py-1 text-left hover:bg-muted" onClick={() => {
+            showRouteFloor(issue.floorId);
+            const object = doc.objects.find((o) => o.id === issue.objectId);
+            if (object) {
+              setHidden((types) => types.filter((type) => type !== object.type));
+              setLocked((types) => types.filter((type) => type !== object.type));
+              setSelectedIds([object.id]);
+              fit([object]);
+            }
+          }}>{issue.message}</button>)}
+          {!!validation.issues.length && <button className="btn" disabled={busy} onClick={() => void publish(true)}>Publish with these issues</button>}
+        </details>}
+        {routeControls}
+        {placingPreset && <span role="status" className="p-2 text-sm">
+          Click the map to place {placingPreset.name}.
+          <button className="btn ml-1" onClick={() => setPlacingPreset(null)}>Cancel</button>
+        </span>}
+        <details className="rounded border p-2 text-sm">
+          <summary className="cursor-pointer">Editing tools</summary>
+          <label className="flex gap-2"><input type="checkbox" checked={smart} onChange={(e) => setSmart(e.target.checked)} />Smart guides</label>
+          {Object.entries(EDITOR_LAYERS).map(([label, types]) => (
+            <div key={label} className="flex items-center gap-2">
+              <span className="flex-1">{label}</span>
+              {([[hidden, setHidden, "Hide"], [locked, setLocked, "Lock"]] as const).map(([active, set, action]) => (
+                <label key={action}><input type="checkbox" checked={types.every((type) => active.includes(type))} onChange={(e) => {
+                  set(e.target.checked ? [...new Set([...active, ...types])] : active.filter((type) => !types.includes(type)));
+                  if (e.target.checked && placingPreset && types.includes(placingPreset.type)) setPlacingPreset(null);
+                  if (e.target.checked) setSelectedIds((ids) => ids.filter((id) => !floorObjs.some((o) => o.id === id && types.includes(o.type))));
+                }} /> {action}</label>
+              ))}
+            </div>
+          ))}
+          <div className="flex flex-wrap gap-1">
+            <button className="btn" disabled={selectedIds.length < 2} onClick={() => arrange("x", false)}>Align left</button>
+            <button className="btn" disabled={selectedIds.length < 2} onClick={() => arrange("y", false)}>Align top</button>
+            <button className="btn" disabled={selectedIds.length < 3} onClick={() => arrange("x", true)}>Distribute horizontally</button>
+            <button className="btn" disabled={selectedIds.length < 3} onClick={() => arrange("y", true)}>Distribute vertically</button>
+          </div>
+          <button className="btn" onClick={() => {
+            const ground = [...doc.floors].sort((a, b) => a.level - b.level)[0];
+            if (!ground) return;
+            const hasSite = doc.objects.some((o) => SITE_TYPES.includes(o.type));
+            if (hasSite && !confirm("Replace existing campus site objects (roads, grounds, court, buildings, trees) with the SVIT signboard layout?")) return;
+            const site = buildSvitCampusSite(ground.id);
+            commit((d) => ({
+              ...d,
+              objects: [
+                ...d.objects.filter((o) => !SITE_TYPES.includes(o.type) && o.name !== "U.A.E. HERE"),
+                ...site,
+              ],
+            }));
+            setFloorId(ground.id);
+            toast.success(`Loaded ${site.length} editable SVIT campus site objects on ${ground.name}.`);
+          }}>Load / reset SVIT campus site</button>
+          <button className="btn" disabled={!selected || !["room", "lab", "restroom"].includes(selected.type)} onClick={() => {
+            if (!selected) return;
+            const name = window.prompt("Preset name", selected.name || TYPE_LABEL[selected.type])?.trim();
+            if (name) savePresets([...presets, { ...selected, id: uid(), name }]);
+          }}>Save selected room as preset</button>
+          {presets.map((preset) => <div key={preset.id} className="flex gap-1">
+            <button className="btn" disabled={hidden.includes(preset.type) || locked.includes(preset.type)} onClick={() => { setCalibrating(null); setPoly([]); setTool("select"); setPlacingPreset(preset); }}>Place {preset.name}</button>
+            <button className="btn" onClick={() => savePresets(presets.filter((p) => p.id !== preset.id))}>Remove</button>
+          </div>)}
+        </details>
+      </div>
       {world && floor && <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Loading 3D builder?</div>}>
-        <BlockBuilder key={floor.id} floor={floor} floors={doc.floors} objects={floorObjs}
-          onFloor={setFloorId} onExit={() => setWorld(false)} undo={undo} redo={redo}
+        <BlockBuilder key={floor.id} floor={floor} floors={doc.floors} objects={floorObjs} allObjects={doc.objects} walkMode={walkMode} walkArrival={walkArrival}
+          onWalkMode={setWalkMode} onWalkTransition={(destination) => { setWalkArrival(destination.id); setFloorId(destination.floorId); }}
+          routeControls={routeControls} routeLegs={legs}
+          onTexture={(surface, url) => commit((d) => ({
+            ...d, floors: d.floors.map((f) => f.id === floorId
+              ? { ...f, surfaceTextures: { ...f.surfaceTextures, [surface]: url } }
+              : f),
+          }))}
+          onFloor={(id) => { setWalkArrival(undefined); setFloorId(id); }} onExit={() => { setWorld(false); setWalkMode(false); setWalkArrival(undefined); }} undo={undo} redo={redo}
           onFinish={id => commit(d=>finishFloor(d,id))}
           onPlace={pieces => {
             const ground = pieces.filter(p => p.layer === 0).map(p => {
               const obj = newObj(p.type, { x:p.x, y:p.y, w:p.w, h:p.h });
-              return { ...obj, name:p.name ?? obj.name, block:!p.surface, blockHeight:p.height };
+              return { ...obj, name:p.name ?? obj.name, block:!p.surface, blockHeight:p.height, ...(p.color ? { color: p.color } : {}) };
             });
             const raised = pieces.filter(p => p.layer > 0);
             commit(d => ({ ...d, objects:[...d.objects,...ground], floors:raised.length
@@ -1056,7 +1337,7 @@ function Editor() {
           onBreakObject={id => {
             commit(d => ({ ...d, objects: d.objects.filter(o => o.id !== id) }));
           }}
-          onPlaceWall={(type, points, height) => {
+          onPlaceWall={(type, points, height, color) => {
             const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
             const x = Math.min(...xs), y = Math.min(...ys);
             const obj = newObj(type, {
@@ -1066,61 +1347,61 @@ function Editor() {
               h: Math.max(0.16, Math.max(...ys) - y),
               points,
             });
-            commit(d => ({ ...d, objects: [...d.objects, { ...obj, blockHeight: height }] }));
+            commit(d => ({ ...d, objects: [...d.objects, { ...obj, blockHeight: height, ...(color ? { color } : {}) }] }));
           }}
-          onSplitWallObject={(id, p1, p2, kind, layer, height) => {
-            const wallSeg = (type: "wall" | "glass_wall", pts: [number, number][], h?: number) => {
-              const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-              const x = Math.min(...xs), y = Math.min(...ys);
-              return {
-                ...newObj(type, { x, y, w: Math.max(0.16, Math.max(...xs) - x), h: Math.max(0.16, Math.max(...ys) - y), points: pts }),
-                blockHeight: h,
-              };
-            };
-            commit(d => {
-              const wall = d.objects.find(o => o.id === id);
-              if (!wall || (wall.type !== "wall" && wall.type !== "glass_wall")) return d;
-              const pts = wall.points?.length ? wall.points : [[wall.x, wall.y], [wall.x + wall.w, wall.y]] as [number, number][];
-              const mx = (p1[0] + p2[0]) / 2, my = (p1[1] + p2[1]) / 2;
-              let bestIdx = 0, bestDist = Infinity;
-              for (let i = 0; i + 1 < pts.length; i++) {
-                const [ax, ay] = pts[i], [bx, by] = pts[i + 1];
-                const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy || 1;
-                const t = Math.max(0, Math.min(1, ((mx - ax) * dx + (my - ay) * dy) / len2));
-                const dist = Math.hypot(mx - (ax + t * dx), my - (ay + t * dy));
-                if (dist < bestDist) { bestDist = dist; bestIdx = i; }
-              }
-              const a = pts[bestIdx], b = pts[bestIdx + 1];
-              const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
-              const ux = dx / len, uy = dy / len;
-              const t1 = ((p1[0] - a[0]) * ux + (p1[1] - a[1]) * uy);
-              const t2 = ((p2[0] - a[0]) * ux + (p2[1] - a[1]) * uy);
-              const lo = Math.max(0, Math.min(t1, t2)), hi = Math.min(len, Math.max(t1, t2));
-              const start: [number, number] = [+(a[0] + lo * ux).toFixed(2), +(a[1] + lo * uy).toFixed(2)];
-              const end: [number, number] = [+(a[0] + hi * ux).toFixed(2), +(a[1] + hi * uy).toFixed(2)];
-              const additions: MapObject[] = [];
-              if (bestIdx > 0) additions.push(wallSeg(wall.type, pts.slice(0, bestIdx + 1), wall.blockHeight));
-              if (lo > 0.05) additions.push(wallSeg(wall.type, [a, start], wall.blockHeight));
-              if (len - hi > 0.05) additions.push(wallSeg(wall.type, [end, b], wall.blockHeight));
-              if (bestIdx + 2 < pts.length) additions.push(wallSeg(wall.type, pts.slice(bestIdx + 1), wall.blockHeight));
-              const xs = [start[0], end[0]], ys = [start[1], end[1]];
-              const x = Math.min(...xs), y = Math.min(...ys);
-              if (kind === "door") {
-                additions.push({
-                  ...newObj("door", { x, y, w: Math.max(0.16, Math.max(...xs) - x), h: Math.max(0.16, Math.max(...ys) - y), points: [start, end] }),
-                  blockHeight: height,
-                });
-              }
-              const raised = kind === "window"
-                ? [{ x, y, w: Math.max(0.16, Math.max(...xs) - x), h: Math.max(0.16, Math.max(...ys) - y), layer, height, type: "window" as const }]
-                : [];
-              return {
+          onPaint={({ objectId, cell }, color) => {
+            if (objectId) {
+              commit(d => ({
                 ...d,
-                objects: [...d.objects.filter(o => o.id !== id), ...additions],
-                floors: raised.length
-                  ? d.floors.map(f => f.id === floorId ? { ...f, blocks: [...(f.blocks ?? []), ...raised] } : f)
-                  : d.floors,
-              };
+                objects: d.objects.map(o => o.id === objectId ? { ...o, color } : o),
+              }));
+              return;
+            }
+            if (cell) {
+              if (cell.layer === 0) {
+                commit(d => ({
+                  ...d,
+                  objects: d.objects.map(o =>
+                    o.block && o.floorId === floorId && o.x === cell.x && o.y === cell.y ? { ...o, color } : o,
+                  ),
+                }));
+              } else {
+                commit(d => ({
+                  ...d,
+                  floors: d.floors.map(f =>
+                    f.id === floorId
+                      ? { ...f, blocks: f.blocks?.map(b => b.layer === cell.layer && b.x === cell.x && b.y === cell.y ? { ...b, color } : b) }
+                      : f,
+                  ),
+                }));
+              }
+            }
+          }}
+          onFaceStair={(id, direction) => updateObj(id, { stairDirection: direction })}
+          onRotateInterior={(id, rotation) => updateObj(id, { interiorRotation: rotation })}
+          onPlaceInterior={(kind, location) => {
+            const object: MapObject = {
+              ...newObj(kind === "mat" ? "label" : "obstacle", { x: location.x, y: location.y, w: location.w, h: location.h }),
+              name: INTERIOR_ELEMENTS[kind].name,
+              blockHeight: INTERIOR_ELEMENTS[kind].height, interiorElement: kind,
+              interiorElevation: location.elevation, interiorRotation: location.rotation,
+            };
+            commit((d) => ({ ...d, objects: [...d.objects, object] }));
+          }}
+          onMountOpening={(hostEdge, p1, p2, kind, layer, height, style) => {
+            const middle = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2] as const;
+            const hostId = hostEdge.slice(0, hostEdge.lastIndexOf(":"));
+            const edge = fixtureEdges(floorObjs.filter((o) => o.id === hostId), floorId)
+              .find((candidate) => candidate.id === hostEdge);
+            if (!edge) return;
+            const draft = newObj(kind, { x: middle[0], y: middle[1], w: 0, h: 0 });
+            const opening = attachFixture(draft, edge, Math.hypot(p2[0] - p1[0], p2[1] - p1[1]));
+            commit((d) => {
+              const floorFixtures = d.objects.filter((object) => object.floorId === floorId);
+              if (style === "office" && windowOverlapsOpening(floorFixtures, p1, p2, layer, height)) return d;
+              return { ...d, objects: [...d.objects, {
+                ...draft, ...opening, blockHeight: height, windowSill: kind === "window" ? layer : undefined, windowStyle: style,
+              }] };
             });
           }}
           onReplaceBlock={(cell, pieces) => {
@@ -1149,7 +1430,7 @@ function Editor() {
             }));
           }} />
       </Suspense>}
-      <header className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+      <header className="flex max-h-[30dvh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto overscroll-contain border-b border-border px-4 py-2">
         <Link to="/" className="flex items-center gap-2 font-semibold tracking-tight">
           <span className="flex h-7 w-7 items-center justify-center rounded bg-primary text-primary-foreground"><Layers size={15} /></span>
           SVIT NAV <span className="label">editor</span>
@@ -1289,7 +1570,7 @@ function Editor() {
           <button className="btn hidden sm:inline-flex" onClick={() => fileRef.current?.click()}><Upload size={14} /> Import</button>
           <button className="btn hidden sm:inline-flex" onClick={exportJSON}><Download size={14} /> Export</button>
           <button className="btn" onClick={save} disabled={busy}><Save size={14} /> <span className="hidden sm:inline">Save</span></button>
-          <button className="btn btn-primary" onClick={publish} disabled={busy}><Rocket size={14} /> <span className="hidden sm:inline">Publish</span></button>
+          <button className="btn btn-primary" onClick={() => void publish()} disabled={busy || validating}><Rocket size={14} /> <span className="hidden sm:inline">Publish</span></button>
           <Link to="/ar-tracker" className="btn btn-ghost text-cyan-400" title="Open AR Live Tracker"><Camera size={15} /> <span className="hidden md:inline">AR Tracker</span></Link>
           <Link to="/" className="btn btn-ghost" title="Open student view"><Eye size={15} /></Link>
           <button
@@ -1302,8 +1583,8 @@ function Editor() {
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex flex-col gap-1 overflow-y-auto border-r border-border p-2">
+      <div className="flex min-h-0 flex-1 overflow-clip">
+        <aside className="flex shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-r border-border p-2">
           {TOOLS.map((t) => (
             <button key={t.id} className="tool" data-active={tool === t.id} title={`${t.label} (${t.key.toUpperCase()})`} onClick={() => { setTool(t.id); setPoly([]); }}>
               <t.icon size={18} />
@@ -1311,13 +1592,20 @@ function Editor() {
           ))}
         </aside>
 
-        <main className="relative min-w-0 flex-1 bg-map-bg">
-          <svg ref={svgRef} className="h-full w-full touch-none select-none" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+        <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-map-bg">
+          <svg ref={svgRef} className="absolute inset-0 block h-full w-full touch-none select-none" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
             onDoubleClick={() => polyMode && finishPoly()} onContextMenu={(e) => e.preventDefault()}
             style={{ cursor: drag?.mode === "pan" ? "grabbing" : tool === "select" ? "default" : "crosshair" }}>
             <GridPattern />
-            <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+            {!world && <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
               {showGrid && <rect x={-500} y={-500} width={2000} height={2000} fill="url(#grid-major)" />}
+              {!floorObjs.some((o) => SITE_TYPES.includes(o.type)) && doc.objects.some((o) => o.openToSky || SITE_TYPES.includes(o.type)) && (
+                <CampusGrounds2D
+                  objects={doc.objects.filter((o) => SITE_TYPES.includes(o.type))}
+                  k={view.k}
+                  opacity={doc.objects.some((o) => SITE_TYPES.includes(o.type)) ? 0.52 : 0.88}
+                />
+              )}
 
               {/* Floor Plan / Blueprint Image Overlay */}
               {floor?.overlay && floor.overlay.visible !== false && (
@@ -1424,15 +1712,51 @@ function Editor() {
               )}
 
               {/* Render objects with lock support */}
-              {floorObjs.map((o) => (
+              {visibleObjects.map((o) => (
                 <ObjectShape
                   key={o.id}
                   o={o}
                   k={view.k}
                   selected={selectedIdSet.has(o.id)}
-                  locked={o.type === "outline" && outlineLocked}
+                  locked={isLocked(o)}
                 />
               ))}
+
+              {entranceModel && <polyline points={Array.from({ length: 21 }, (_, i) => entranceModel.position(i / 20).join(",")).join(" ")}
+                fill="none" stroke="#67e8f9" strokeWidth={3} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+              {selected?.type === "stairs" && (() => {
+                const direction = selected.stairDirection ?? (selected.w > selected.h ? "east" : "south");
+                const dx = direction === "east" ? 1 : direction === "west" ? -1 : 0;
+                const dy = direction === "south" ? 1 : direction === "north" ? -1 : 0;
+                const cx = selected.x + selected.w / 2, cy = selected.y + selected.h / 2;
+                const length = (dx ? selected.w : selected.h) * 0.36;
+                const x = cx + dx * length, y = cy + dy * length;
+                const head = Math.min(length * 0.4, 0.35);
+                return <path d={`M ${cx - dx * length} ${cy - dy * length} L ${x} ${y}
+                  M ${x - dx * head + dy * head} ${y - dy * head - dx * head} L ${x} ${y}
+                  L ${x - dx * head - dy * head} ${y - dy * head + dx * head}`}
+                  fill="none" stroke="#fbbf24" strokeWidth={3} vectorEffect="non-scaling-stroke" pointerEvents="none" />;
+              })()}
+              {hostEdge && fixture?.points && <g pointerEvents="none">
+                <line x1={hostEdge.a[0]} y1={hostEdge.a[1]} x2={hostEdge.b[0]} y2={hostEdge.b[1]}
+                  stroke="#fbbf24" strokeDasharray="4 4" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+                <polyline points={fixture.points.map((p) => p.join(",")).join(" ")}
+                  stroke="#22d3ee" strokeWidth={5} vectorEffect="non-scaling-stroke" />
+              </g>}
+              {legs?.map((leg, index) => {
+                const path = pointsToSmoothPath(leg.points);
+                const start = leg.points[0], end = leg.points[leg.points.length - 1];
+                return <g key={index} fill="none" strokeLinecap="round" strokeLinejoin="round" pointerEvents="none">
+                  <path d={path} stroke="#092e37" strokeWidth={7} vectorEffect="non-scaling-stroke" />
+                  <path d={path} stroke="#62e0d4" strokeWidth={3} vectorEffect="non-scaling-stroke" />
+                  {[start, end].map((point, i) => point && <circle key={i} cx={point[0]} cy={point[1]} r={5 / view.k}
+                    fill="#62e0d4" stroke="#092e37" strokeWidth={2} vectorEffect="non-scaling-stroke" />)}
+                </g>;
+              })}
+              {drag?.mode === "move" && <g stroke="#0ea5e9" strokeDasharray="4 4" pointerEvents="none">
+                {guide.x !== undefined && <line x1={guide.x} x2={guide.x} y1={-view.y / view.k} y2={(window.innerHeight - view.y) / view.k} vectorEffect="non-scaling-stroke" />}
+                {guide.y !== undefined && <line y1={guide.y} y2={guide.y} x1={-view.x / view.k} x2={(window.innerWidth - view.x) / view.k} vectorEffect="non-scaling-stroke" />}
+              </g>}
 
               {/* Box marquee selection */}
               {drag?.mode === "box-select" && (() => {
@@ -1561,7 +1885,7 @@ function Editor() {
                   
                   {/* Polygon vertex handles only shown when resizeMode === "polygon" */}
                   {resizeMode === "polygon" && !POINTLIKE.includes(selected.type) && (() => {
-                    const pts = cornersOf(selected); const closed = selected.type !== "wall";
+                    const pts = cornersOf(selected); const closed = selected.type !== "wall" && selected.type !== "glass_wall";
                     return <>
                       {pts.map((a, i) => {
                         if (!closed && i === pts.length - 1) return null;
@@ -1573,7 +1897,7 @@ function Editor() {
                   })()}
                 </g>
               )}
-            </g>
+            </g>}
           </svg>
 
           {/* Bottom Coordinates & Live Measurements HUD */}
@@ -1621,6 +1945,26 @@ function Editor() {
                   }}>Fit {preset} preset</button>
                 );
               })()}
+              {canCloseAreaSeams(selected) && <button className="btn" title="Extend edges across gaps up to 0.5 m where nearby surfaces share at least half the edge"
+                onClick={() => {
+                  const repaired = closeAreaSeams(selected, floorObjs);
+                  if (repaired === selected) { toast.info("No nearby edge gaps found."); return; }
+                  commit((d) => ({ ...d, objects: d.objects.map((o) => {
+                    if (o.id === selected.id) return repaired;
+                    if (o.floorId !== selected.floorId || (o.type !== "door" && o.type !== "window")) return o;
+                    if (o.fixtureEdge && !o.fixtureEdge.startsWith(`${selected.id}:`)) return o;
+                    const edge = o.fixtureEdge ? Number(o.fixtureEdge.split(":").at(-1)) : [
+                      [selected.x, selected.y, 1, 0, selected.w],
+                      [selected.x + selected.w, selected.y, 0, 1, selected.h],
+                      [selected.x, selected.y + selected.h, 1, 0, selected.w],
+                      [selected.x, selected.y, 0, 1, selected.h],
+                    ].findIndex(([x, y, dx, dy, span]) => wallDoorOpening(o, x, y, dx, dy, span));
+                    const dx = edge === 1 ? repaired.x + repaired.w - selected.x - selected.w : edge === 3 ? repaired.x - selected.x : 0;
+                    const dy = edge === 0 ? repaired.y - selected.y : edge === 2 ? repaired.y + repaired.h - selected.y - selected.h : 0;
+                    return transformObj(o, o.x + dx, o.y + dy, o.w, o.h);
+                  }) }));
+                  toast.success("Closed nearby edge gaps.");
+                }}>Close edge gaps</button>}
               {canFinishFloor(selected) && <button className="btn" title="Fill the exact footprint and consolidate matching floor tiles inside it" onClick={()=>commit(d=>finishFloor(d,selected.id))}>Finish floor to edges</button>}
               <span className="label px-1">Resize:</span>
               <button
@@ -1854,7 +2198,7 @@ function Editor() {
 
         {/* Right Inspector Panel: static on lg screens, overlay drawer on mobile/tablet */}
         <aside
-          className={`fixed inset-y-0 right-0 z-40 w-80 max-w-[85vw] bg-card flex flex-col border-l border-border shadow-2xl transition-transform duration-200 lg:static lg:w-72 lg:translate-x-0 ${
+          className={`fixed inset-y-0 right-0 z-40 w-80 max-w-[85vw] bg-card min-h-0 shrink-0 overflow-y-auto overscroll-contain border-l border-border shadow-2xl transition-transform duration-200 lg:static lg:w-72 lg:translate-x-0 ${
             mobileInspectorOpen ? "translate-x-0" : "translate-x-full lg:translate-x-0"
           }`}
         >
@@ -2100,6 +2444,74 @@ function Editor() {
                   commit(d=>({...d,objects:d.objects.map(o=>targets.has(o.id) ? transformObj(o,o.x,o.y,reference.w,reference.h) : o)}));
                 }}>Match width and depth</button>
               </div>}
+              {mergeableAreas.length >= 2 && (
+                <button
+                  className="btn btn-primary w-full text-xs justify-center"
+                  onClick={() => {
+                    const merged = mergeAreas(mergeableAreas);
+                    if (!merged) {
+                      toast.info("Blocks must touch or overlap to merge into one shape.");
+                      return;
+                    }
+                    const ids = new Set(mergeableAreas.map(a => a.id));
+                    commit(d => ({
+                      ...d,
+                      objects: [...d.objects.filter(o => !ids.has(o.id)), merged],
+                    }));
+                    setSelectedIds([merged.id]);
+                    setResizeMode("polygon");
+                    toast.success(`Merged ${mergeableAreas.length} ${TYPE_LABEL[merged.type]} blocks.`);
+                  }}
+                >
+                  Merge selected {TYPE_LABEL[mergeableAreas[0].type]} blocks
+                </button>
+              )}
+              {selectedWalls.length >= 2 && (
+                <div className="space-y-2 pt-2 border-t border-border">
+                  <button
+                    className="btn w-full text-xs justify-center"
+                    onClick={() => {
+                      const ids = new Set(selectedWalls.map(w => w.id));
+                      const merged = joinWalls(selectedWalls);
+                      commit(d => ({
+                        ...d,
+                        objects: [...d.objects.filter(o => !ids.has(o.id)), ...merged],
+                      }));
+                      setSelectedIds(merged.map(m => m.id));
+                      toast.success(`Joined into ${merged.length} wall${merged.length === 1 ? "" : "s"}.`);
+                    }}
+                  >
+                    Join selected walls
+                  </button>
+                  <div className="space-y-1.5">
+                    <span className="text-xs text-muted-foreground font-medium block">Create named area from walls</span>
+                    <select className="input w-full text-xs" value={wallRoomType} onChange={e => setWallRoomType(e.target.value as ObjType)}>
+                      {(["room", "lab", "restroom", "lobby", "corridor", "entrance"] as ObjType[]).map(t => (
+                        <option key={t} value={t}>{TYPE_LABEL[t]}</option>
+                      ))}
+                    </select>
+                    <input
+                      className="input w-full text-xs"
+                      placeholder="Name (e.g. Room 101, Physics Lab)"
+                      value={wallRoomName}
+                      onChange={e => setWallRoomName(e.target.value)}
+                    />
+                    <button
+                      className="btn btn-primary w-full text-xs justify-center"
+                      onClick={() => {
+                        const fp = footprintFromWalls(selectedWalls);
+                        const created = { ...newObj(wallRoomType, fp), name: wallRoomName.trim() || TYPE_LABEL[wallRoomType] };
+                        commit(d => ({ ...d, objects: [...d.objects, created] }));
+                        setSelectedIds([created.id]);
+                        setWallRoomName("");
+                        toast.success(`Created ${created.name}`);
+                      }}
+                    >
+                      Create {TYPE_LABEL[wallRoomType]} from walls
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <button className="btn text-xs justify-center" onClick={copySel} title="Copy selected (Ctrl+C)">
                   <Copy size={13} /> Copy (Ctrl+C)
@@ -2190,7 +2602,7 @@ function Editor() {
                 </div>
               )}
               <label className="block space-y-1"><span className="text-xs text-muted-foreground">Name</span>
-                <input className="field" autoFocus value={selected.name} onFocus={snapshot} onChange={(e) => updateObj(selected.id, { name: e.target.value }, false)} /></label>
+                <input className="field" value={selected.name} onFocus={snapshot} onChange={(e) => updateObj(selected.id, { name: e.target.value }, false)} /></label>
               <label className="block space-y-1"><span className="text-xs text-muted-foreground">Type</span>
                 <select className="field" value={selected.type} onChange={(e) => updateObj(selected.id, { type: e.target.value as ObjType })}>
                   {Object.entries(TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -2352,10 +2764,153 @@ function Editor() {
                 )}
               </div>
 
-              {CONNECTORS.includes(selected.type) && (
+              {selected.type === "entrance" && <fieldset className="space-y-2 rounded border p-2">
+                <legend>Campus entrance</legend>
+                <label className="flex items-center gap-2 text-xs">
+                  <input type="checkbox" checked={selected.facade?.enabled ?? (/main entrance/i.test(selected.name) && (selected.points?.length ?? 0) >= 3)}
+                    onChange={(e) => updateObj(selected.id, { facade: { ...selected.facade, enabled: e.target.checked } })} />
+                  Glass frontage and reception
+                </label>
+                <label className="flex items-center gap-2 text-xs">
+                  <input type="checkbox" checked={selected.facade?.receptionFlip ?? false}
+                    onChange={(e) => updateObj(selected.id, { facade: {
+                      ...selected.facade, enabled: selected.facade?.enabled ?? true, receptionFlip: e.target.checked,
+                    } })} />
+                  Flip reception direction
+                </label>
+                <label className="block text-xs">Frontage edge
+                  <select className="field" value={selected.facade?.edge ?? ""} onChange={(e) =>
+                    updateObj(selected.id, { facade: { ...selected.facade, enabled: true, edge: e.target.value === "" ? undefined : Number(e.target.value) } })}>
+                    <option value="">Automatic (prefer diagonal)</option>
+                    {entranceFootprint(selected).map((_, index) => <option key={index} value={index}>Edge {index + 1}</option>)}
+                  </select>
+                </label>
+                <label className="block text-xs">Outward curve (m)
+                  <input className="field" type="number" min="0" step="0.1" value={selected.facade?.bow ?? ""}
+                    placeholder="Automatic" onChange={(e) => updateObj(selected.id, {
+                      facade: { ...selected.facade, enabled: true, bow: e.target.valueAsNumber >= 0 ? e.target.valueAsNumber : undefined },
+                    })} />
+                </label>
+                <label className="block text-xs">Frontage height (m)
+                  <input className="field" type="number" min="3.3" max="24" step="0.1" defaultValue={selected.facade?.height ?? ""} key={selected.id}
+                    placeholder={(Math.max(3, doc.floors.length) * 3.3).toFixed(1)} onBlur={(e) => {
+                      if (!e.target.value || (e.target.valueAsNumber >= 3.3 && e.target.valueAsNumber <= 24)) updateObj(selected.id, {
+                        facade: { ...selected.facade, enabled: true, height: e.target.valueAsNumber || undefined },
+                      });
+                    }} />
+                </label>
+              </fieldset>}
+              {fixture && <fieldset className="space-y-2 rounded border p-2">
+                <legend>Opening inspector</legend>
+                <label className="block text-xs">Host wall
+                  <select className="field" value={hostEdge?.id ?? ""} onChange={(e) => {
+                    const edge = wallEdges.find((item) => item.id === e.target.value);
+                    if (edge) updateObj(fixture.id, attachFixture(fixture, edge, fixtureWidth));
+                  }}>
+                    <option value="" disabled>Choose a wall to reattach</option>
+                    {wallEdges.map((edge) => <option key={edge.id} value={edge.id}>{edge.owner} ? edge {Number(edge.id.split(":").at(-1)) + 1}</option>)}
+                  </select>
+                </label>
+                {hostEdge && <button className="btn" onClick={() => updateObj(fixture.id, attachFixture(fixture, hostEdge, fixtureWidth))}>Reattach to host</button>}
+                <label className="block text-xs">Opening width (m)
+                  <input key={`${fixture.id}:${fixtureWidth}`} className="field" type="number" min="0.2" step="0.05" defaultValue={+fixtureWidth.toFixed(2)}
+                    disabled={!hostEdge} onBlur={(e) => {
+                      if (hostEdge && e.target.valueAsNumber > 0 && Math.abs(e.target.valueAsNumber - fixtureWidth) > 0.005) updateObj(fixture.id, attachFixture(fixture, hostEdge, e.target.valueAsNumber));
+                    }} />
+                </label>
+                <label className="block text-xs">Opening height (m)
+                  <input className="field" type="number" min="0.2" max="6" step="0.05" value={fixture.blockHeight ?? (fixture.type === "door" ? 2.1 : 1.1)}
+                    onChange={(e) => { if (e.target.valueAsNumber > 0) updateObj(fixture.id, { blockHeight: e.target.valueAsNumber }); }} />
+                </label>
+                {fixture.type === "door" ? <label className="block text-xs">Door swing
+                  <select className="field" value={fixture.doorSwing ?? "in"} onChange={(e) => updateObj(fixture.id, { doorSwing: e.target.value as MapObject["doorSwing"] })}>
+                    <option value="in">Inward</option><option value="out">Outward</option><option value="closed">Closed</option>
+                  </select>
+                </label> : <label className="block text-xs">Window sill (m)
+                  <input className="field" type="number" min="0" step="0.05" value={fixture.windowSill ?? 0.95}
+                    onChange={(e) => { if (e.target.valueAsNumber >= 0) updateObj(fixture.id, { windowSill: e.target.valueAsNumber }); }} />
+                </label>}
+              </fieldset>}
+              {selected.type === "building" && (
+                <label className="block space-y-1">
+                  <span className="text-xs text-muted-foreground">3D Height (m)</span>
+                  <input
+                    className="field font-mono"
+                    type="number"
+                    min={1}
+                    max={60}
+                    step={0.5}
+                    value={selected.blockHeight ?? 7.5}
+                    onChange={(e) => {
+                      if (e.target.valueAsNumber >= 1) updateObj(selected.id, { blockHeight: e.target.valueAsNumber });
+                    }}
+                  />
+                </label>
+              )}
+              {selected.type === "tree" && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    className={`btn justify-center text-xs py-1 ${selected.category !== "palm" ? "border-primary bg-primary/20 font-medium" : ""}`}
+                    onClick={() => updateObj(selected.id, { category: "leafy", name: /palm/i.test(selected.name) ? "Tree" : selected.name })}
+                  >Leafy tree</button>
+                  <button
+                    className={`btn justify-center text-xs py-1 ${selected.category === "palm" ? "border-primary bg-primary/20 font-medium" : ""}`}
+                    onClick={() => updateObj(selected.id, { category: "palm", name: selected.name === "Tree" ? "Palm Tree" : selected.name })}
+                  >Palm tree</button>
+                </div>
+              )}
+              {selected.type === "grounds" && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    className={`btn justify-center text-xs py-1 ${selected.category !== "playground" ? "border-primary bg-primary/20 font-medium" : ""}`}
+                    onClick={() => updateObj(selected.id, { category: "lawn", color: selected.color === "#d8b66f" ? "#38693b" : selected.color })}
+                  >Lawn / garden</button>
+                  <button
+                    className={`btn justify-center text-xs py-1 ${selected.category === "playground" ? "border-primary bg-primary/20 font-medium" : ""}`}
+                    onClick={() => updateObj(selected.id, { category: "playground", color: selected.color === "#38693b" ? "#d8b66f" : selected.color })}
+                  >Play ground</button>
+                </div>
+              )}
+              {selected.type === "stairs" && <fieldset className="space-y-2 rounded border p-2">
+                <legend>Stair geometry</legend>
+                <label className="block text-xs">Ascending direction
+                  <select className="field" value={selected.stairDirection ?? ""} onChange={(e) => updateObj(selected.id, { stairDirection: (e.target.value || undefined) as MapObject["stairDirection"] })}>
+                    <option value="">Automatic</option><option value="north">North ?</option><option value="east">East ?</option>
+                    <option value="south">South ?</option><option value="west">West ?</option>
+                  </select>
+                </label>
+                <label className="block text-xs">Rise (m)
+                  <input className="field" type="number" min="0.15" max="12" step="0.05" value={selected.blockHeight ?? 3}
+                    onChange={(e) => { if (e.target.valueAsNumber >= 0.15) updateObj(selected.id, { blockHeight: e.target.valueAsNumber }); }} />
+                </label>
+                <label className="block text-xs">Top landing depth (m)
+                  <input className="field" type="number" min="0" step="0.05" value={selected.stairLanding ?? 0}
+                    onChange={(e) => { if (e.target.valueAsNumber >= 0) updateObj(selected.id, { stairLanding: e.target.valueAsNumber }); }} />
+                </label>
+                {linkedDestinations(selected, doc.objects).map((destination) => <button key={destination.id} className="btn"
+                  onClick={() => { showRouteFloor(destination.floorId); setSelectedIds([destination.id]); }}>
+                  Preview {doc.floors.find((f) => f.id === destination.floorId)?.name}
+                </button>)}
+              </fieldset>}
+              {CONNECTORS.includes(selected.type) && (<>
+                <label className="block text-xs">Link to another floor
+                  <select className="field" value="" onChange={(e) => {
+                    const target = doc.objects.find((o) => o.id === e.target.value);
+                    if (!target) return;
+                    const connector = target.connector || selected.connector || uid();
+                    commit((d) => ({ ...d, objects: d.objects.map((o) =>
+                      o.id === selected.id || o.id === target.id ? { ...o, connector } : o) }));
+                  }}>
+                    <option value="">Choose matching connector</option>
+                    {doc.objects.filter((o) => o.floorId !== floorId && o.type === selected.type && !isLocked(o)).map((o) =>
+                      <option key={o.id} value={o.id}>{doc.floors.find((f) => f.id === o.floorId)?.name} / {o.name || TYPE_LABEL[o.type]}</option>)}
+                  </select>
+                  {(!selected.connector || !doc.objects.some((o) => o.floorId !== floorId && o.type === selected.type && o.connector === selected.connector)) &&
+                    <span className="block text-amber-500">Missing matching connector on another floor</span>}
+                </label>
                 <label className="block space-y-1"><span className="text-xs text-muted-foreground">Link ID — same ID on each floor connects them</span>
                   <input className="field font-mono" value={selected.connector ?? ""} onFocus={snapshot} onChange={(e) => updateObj(selected.id, { connector: e.target.value }, false)} /></label>
-              )}
+              </>)}
               {/* Resize Mode: Normal 8-handle box vs Polygon points */}
               {!POINTLIKE.includes(selected.type) && selected.type !== "wall" && (
                 <div className="space-y-2 rounded border border-border bg-secondary/30 p-2.5">
@@ -2437,10 +2992,10 @@ function Editor() {
           )}
 
           {/* Objects List on this Floor */}
-          <div className="flex min-h-0 flex-1 flex-col p-4">
+          <div className="p-4">
             <div className="label mb-2">Objects on this floor</div>
             <input className="field mb-2" placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+            <div className="space-y-0.5">
               {list.map((o) => {
                 const isItemSel = selectedIdSet.has(o.id);
                 return (

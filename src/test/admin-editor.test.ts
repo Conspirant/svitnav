@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { type MapDoc, type MapObject, type FloorOverlay, uid } from "@/lib/map/types";
 import { buildGraph, findRoute } from "@/lib/map/pathfind";
 import { calculateInitialOverlayBounds, fitOverlayToBounds, calibrateOverlayScale } from "@/lib/map/overlay";
+import { cleanCopyNames } from "@/lib/map/store";
 
 describe("Editor Features", () => {
   it("duplicate floor creates a new floor and copies all objects with preserved connectors", () => {
@@ -83,15 +84,28 @@ describe("Editor Features", () => {
     const pasted = original.map((o) => ({
       ...o,
       id: uid(),
-      name: `${o.name} copy`,
       x: o.x + 1,
       y: o.y + 1,
     }));
 
     expect(pasted[0].id).not.toBe("r1");
-    expect(pasted[0].name).toBe("Lab copy");
+    expect(pasted[0].name).toBe("Lab");
     expect(pasted[0].x).toBe(11);
     expect(pasted[0].y).toBe(11);
+  });
+
+  it("cleanCopyNames strips trailing 'copy' suffixes without touching internal words", () => {
+    const doc: MapDoc = {
+      name: "Test",
+      floors: [{ id: "f1", name: "Ground", level: 0 }],
+      objects: [
+        { id: "r1", floorId: "f1", type: "room", name: "Room 101 copy", x: 0, y: 0, w: 4, h: 4 },
+        { id: "r2", floorId: "f1", type: "room", name: "Lab 2 copy copy", x: 5, y: 0, w: 4, h: 4 },
+        { id: "r3", floorId: "f1", type: "room", name: "Copy Room", x: 10, y: 0, w: 4, h: 4 },
+      ],
+    };
+    const cleaned = cleanCopyNames(doc);
+    expect(cleaned.objects.map((o) => o.name)).toEqual(["Room 101", "Lab 2", "Copy Room"]);
   });
 
   it("snapping toggle switches between 0.5m grid snap and freeform precision", () => {

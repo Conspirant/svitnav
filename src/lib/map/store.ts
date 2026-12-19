@@ -1,9 +1,23 @@
+import { alignSvitTrace } from "./align-svit-trace";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import type { MapDoc } from "./types";
 
 const LOCAL_DRAFT_KEY = "svit_map_draft";
 const LOCAL_PUBLISHED_KEY = "svit_map_published";
+
+/** Strip trailing " copy" suffixes left by older editor duplicate/paste actions. */
+export function cleanCopyNames(doc: MapDoc): MapDoc {
+  let changed = false;
+  const objects = doc.objects.map((o) => {
+    if (!o.name) return o;
+    const cleaned = o.name.replace(/(?:\s+copy)+$/i, "");
+    if (cleaned === o.name) return o;
+    changed = true;
+    return { ...o, name: cleaned };
+  });
+  return alignSvitTrace(changed ? { ...doc, objects } : doc);
+}
 
 export async function loadDraft(): Promise<{ id: string | null; doc: MapDoc | null }> {
   // 1. Check localStorage first so work is preserved locally without needing Supabase
@@ -13,7 +27,7 @@ export async function loadDraft(): Promise<{ id: string | null; doc: MapDoc | nu
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed?.doc) {
-          return { id: parsed.id ?? "local-draft", doc: parsed.doc as MapDoc };
+          return { id: parsed.id ?? "local-draft", doc: cleanCopyNames(parsed.doc as MapDoc) };
         }
       }
     }
@@ -27,7 +41,7 @@ export async function loadDraft(): Promise<{ id: string | null; doc: MapDoc | nu
       .from("map_documents").select("id, data").eq("kind", "draft")
       .order("updated_at", { ascending: false }).limit(1).maybeSingle();
     if (!error && data) {
-      return { id: data.id ?? null, doc: (data.data as unknown as MapDoc) ?? null };
+      return { id: data.id ?? null, doc: data.data ? cleanCopyNames(data.data as unknown as MapDoc) : null };
     }
   } catch (e) {
     // Supabase optional / not connected
@@ -115,7 +129,7 @@ export async function loadPublished(): Promise<{ doc: MapDoc; at: string } | nul
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed?.doc) {
-          return { doc: parsed.doc, at: parsed.at || new Date().toISOString() };
+          return { doc: cleanCopyNames(parsed.doc as MapDoc), at: parsed.at || new Date().toISOString() };
         }
       }
     }
@@ -129,7 +143,7 @@ export async function loadPublished(): Promise<{ doc: MapDoc; at: string } | nul
       .from("map_documents").select("data, created_at").eq("kind", "published")
       .order("created_at", { ascending: false }).limit(1).maybeSingle();
     if (!error && data) {
-      return { doc: data.data as unknown as MapDoc, at: data.created_at };
+      return { doc: cleanCopyNames(data.data as unknown as MapDoc), at: data.created_at };
     }
   } catch (e) {
     // Supabase optional

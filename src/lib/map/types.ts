@@ -1,3 +1,5 @@
+import type { InteriorElement } from "./interior-elements";
+
 export type ObjType =
   | "outline"
   | "room"
@@ -17,7 +19,12 @@ export type ObjType =
   | "door"
   | "obstacle"
   | "poi"
-  | "label";
+  | "label"
+  | "grounds"
+  | "road"
+  | "court"
+  | "building"
+  | "tree";
 
 export interface MapObject {
   id: string;
@@ -27,6 +34,22 @@ export interface MapObject {
   /** Ground-level cube placed in the first-person builder. */
   block?: boolean;
   blockHeight?: number;
+  /** Full height of the wall that contains a mounted door. */
+  doorWallHeight?: number;
+  fixtureEdge?: string;
+  facade?: { enabled: boolean; edge?: number; bow?: number; height?: number; receptionFlip?: boolean };
+  inferred?: boolean;
+  openToSky?: boolean;
+  explicitWindows?: boolean;
+  doorSwing?: "in" | "out" | "closed";
+  windowSill?: number;
+  windowStyle?: "office";
+  interiorElement?: InteriorElement;
+  interiorRotation?: number;
+  interiorElevation?: number;
+  stairFlights?: { x: number; y: number; w: number; h: number; direction: "north" | "south" | "east" | "west"; steps: number }[];
+  stairDirection?: "north" | "south" | "east" | "west";
+  stairLanding?: number;
   /** Height of a continuous floor extruded from this object footprint, in meters. */
   floorThickness?: number;
   /** Indices of perimeter wall edges hidden in the 3D builder. */
@@ -67,6 +90,8 @@ export interface RaisedBlock {
   y: number;
   layer: number;
   type: ObjType;
+  windowStyle?: MapObject["windowStyle"];
+  color?: string;
 }
 
 export interface Floor {
@@ -76,6 +101,7 @@ export interface Floor {
   /** Cubes above the navigation plane, measured in meters. */
   blocks?: RaisedBlock[];
   overlay?: FloorOverlay;
+  surfaceTextures?: { floor?: string; wall?: string };
 }
 
 export interface MapDoc {
@@ -104,7 +130,15 @@ export const TYPE_LABEL: Record<ObjType, string> = {
   obstacle: "Obstacle (blocked)",
   poi: "Point of interest",
   label: "Text label",
+  grounds: "Grounds / lawn",
+  road: "Campus road",
+  court: "Sports court",
+  building: "Campus building",
+  tree: "Tree / palm",
 };
+
+/** Editable campus-site types rendered outside the main academic building. */
+export const SITE_TYPES: ObjType[] = ["grounds", "road", "court", "building", "tree"];
 
 /** Types people can walk through. */
 export const WALKABLE: ObjType[] = ["room", "lab", "corridor", "lobby", "restroom", "stairs", "elevator", "escalator", "ramp", "entrance"];
