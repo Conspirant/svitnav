@@ -170,23 +170,90 @@ function ensureCCW(pts: [number, number][]): [number, number][] {
   return area >= 0 ? pts : [...pts].reverse();
 }
 
+function buildPalmFrondGeometry(): T.BufferGeometry {
+  // Single graceful arching palm frond blade extending along +Z from origin
+  const segs = 6;
+  const length = 2.65;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const z = t * length;
+    const y = Math.sin(t * Math.PI * 0.72) * 0.52 - t * t * 0.85;
+    const halfW = Math.sin(t * Math.PI) * 0.42 * (1 - t * 0.25) + 0.04 * (1 - t);
+    // Left edge, raised center rib, right edge for subtle 3D V-fold catching sunlight
+    positions.push(-halfW, y - 0.08 * halfW, z);
+    positions.push(0, y + 0.07, z);
+    positions.push(halfW, y - 0.08 * halfW, z);
+    uvs.push(0, t, 0.5, t, 1, t);
+    if (i < segs) {
+      const a = i * 3;
+      const b = (i + 1) * 3;
+      indices.push(a, b, a + 1, a + 1, b, b + 1);
+      indices.push(a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
+    }
+  }
+  const geo = new T.BufferGeometry();
+  geo.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new T.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 // Module-level shared GPU resources so editing/deleting a site object rebuilds in a few ms with zero shader recompiles.
 const sharedMatCache = new Map<string, T.MeshStandardMaterial>();
 const sharedGlassBoard = new T.MeshPhysicalMaterial({
   color: "#c8e6ef",
   transparent: true,
   opacity: 0.62,
-  roughness: 0.12,
-  metalness: 0.1,
+  roughness: 0.1,
+  metalness: 0.18,
+  clearcoat: 0.7,
 });
 sharedGlassBoard.userData["shared"] = true;
 const sharedUnitBox = new T.BoxGeometry(1, 1, 1);
-const sharedTrunkGeo = new T.CylinderGeometry(0.18, 0.3, 1, 7);
-const sharedCrownGeo = new T.IcosahedronGeometry(1, 1);
-const sharedPalmTrunkGeo = new T.CylinderGeometry(0.11, 0.2, 6.2, 6);
-const sharedFrondGeo = new T.ConeGeometry(2.2, 1.3, 6);
+const sharedTrunkGeo = new T.CylinderGeometry(0.16, 0.3, 1, 8);
+const sharedCrownGeo = new T.IcosahedronGeometry(1, 2);
+const sharedPalmTrunkGeo = new T.CylinderGeometry(0.11, 0.22, 6.4, 8);
+const sharedFrondGeo = buildPalmFrondGeometry();
 const sharedRimGeo = new T.TorusGeometry(0.23, 0.028, 10, 20);
-for (const g of [sharedUnitBox, sharedTrunkGeo, sharedCrownGeo, sharedPalmTrunkGeo, sharedFrondGeo, sharedRimGeo]) {
+const sharedNetGeo = new T.CylinderGeometry(0.22, 0.12, 0.42, 10, 1, true);
+const sharedLampPoleGeo = new T.CylinderGeometry(0.055, 0.095, 4.4, 7);
+const sharedLampBulbGeo = new T.SphereGeometry(0.2, 10, 8);
+const sharedWaterTankGeo = new T.CylinderGeometry(0.85, 0.85, 1.65, 14);
+const sharedLeafMat = new T.MeshStandardMaterial({
+  color: "#ffffff",
+  roughness: 0.88,
+  metalness: 0.02,
+});
+const sharedFrondMat = new T.MeshStandardMaterial({
+  color: "#ffffff",
+  roughness: 0.78,
+  metalness: 0.02,
+  side: T.DoubleSide,
+});
+const sharedNetMat = new T.MeshStandardMaterial({
+  color: "#e8eef2",
+  roughness: 0.7,
+  wireframe: true,
+});
+sharedLeafMat.userData["shared"] = true;
+sharedFrondMat.userData["shared"] = true;
+sharedNetMat.userData["shared"] = true;
+for (const g of [
+  sharedUnitBox,
+  sharedTrunkGeo,
+  sharedCrownGeo,
+  sharedPalmTrunkGeo,
+  sharedFrondGeo,
+  sharedRimGeo,
+  sharedNetGeo,
+  sharedLampPoleGeo,
+  sharedLampBulbGeo,
+  sharedWaterTankGeo,
+]) {
   g.userData["shared"] = true;
 }
 
@@ -199,12 +266,13 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
   group.name = "campus-grounds";
 
   const site =
-    sourceObjects?.filter((o) =>
-      o.type === "grounds" ||
-      o.type === "road" ||
-      o.type === "court" ||
-      o.type === "building" ||
-      o.type === "tree",
+    sourceObjects?.filter(
+      (o) =>
+        o.type === "grounds" ||
+        o.type === "road" ||
+        o.type === "court" ||
+        o.type === "building" ||
+        o.type === "tree",
     ) ?? [];
   const items = site.length ? site : buildSvitCampusSite("svit-site");
 
@@ -216,7 +284,9 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
         color,
         roughness,
         metalness,
-        ...(polyOffset ? { polygonOffset: true, polygonOffsetFactor: polyOffset, polygonOffsetUnits: polyOffset } : {}),
+        ...(polyOffset
+          ? { polygonOffset: true, polygonOffsetFactor: polyOffset, polygonOffsetUnits: polyOffset }
+          : {}),
       });
       m.userData["shared"] = true;
       sharedMatCache.set(key, m);
@@ -235,9 +305,6 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
   const wallCream = mat("#ede4d3", 0.88);
   const roofSlate = mat("#48535d", 0.82);
   const trunkMat = mat("#63462d", 0.92);
-  const leafDark = mat("#2f6331", 0.9);
-  const leafMid = mat("#437f3e", 0.88);
-  const leafLight = mat("#609a4b", 0.86);
 
   const unitBox = sharedUnitBox;
   const addBox = (
@@ -272,9 +339,18 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     minZ = Math.min(minZ, o.y - 14);
     maxZ = Math.max(maxZ, o.y + o.h + 14);
   }
-  addBox(maxX - minX, 0.08, maxZ - minZ, (minX + maxX) / 2, -0.18, (minZ + maxZ) / 2, mat("#e3c17a", 0.96));
+  const siteCx = (minX + maxX) / 2;
+  const siteCz = (minZ + maxZ) / 2;
+  // Large circular outer terrain disc fading seamlessly 360° into horizon fog (zero visible rectangular corners)
+  const horizonDisc = new T.Mesh(new T.CircleGeometry(920, 64), mat("#dfd2b6", 0.98));
+  horizonDisc.rotation.x = -Math.PI / 2;
+  horizonDisc.position.set(siteCx, -0.18, siteCz);
+  horizonDisc.receiveShadow = true;
+  group.add(horizonDisc);
 
   const dashes: T.Matrix4[] = [];
+  const lampSpots: [number, number][] = [];
+  const waterTankSpots: [number, number, number][] = [];
   const pose = new T.Object3D();
   const leafyTrees: MapObject[] = [];
   const palmTrees: MapObject[] = [];
@@ -287,11 +363,31 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
       const color = o.color || "#38693b";
       const isPlay = o.category === "playground" || /play\s*ground/i.test(o.name);
       // Play Ground top = -0.03 (below asphalt roads +0.02); lawns/gardens top = +0.04 (above roads)
-      addBox(o.w, 0.06, o.h, cx, isPlay ? -0.06 : 0.01, cz, mat(color, 0.95, 0.02, isPlay ? 1 : -1), false, o.id);
+      addBox(
+        o.w,
+        0.06,
+        o.h,
+        cx,
+        isPlay ? -0.06 : 0.01,
+        cz,
+        mat(color, 0.95, 0.02, isPlay ? 1 : -1),
+        false,
+        o.id,
+      );
       if (isPlay) {
         addBox(o.w + 1.6, 0.06, 1.2, cx, -0.042, o.y, walkMat, false, o.id);
         addBox(o.w + 1.6, 0.06, 1.2, cx, -0.042, o.y + o.h, walkMat, false, o.id);
-        addBox(22, 0.06, 3.2, cx, -0.042, cz, curbMat, false, o.id);
+        // Subtle cricket pitch strip + chalk boundary oval on the sandy athletic field
+        addBox(22, 0.06, 3.2, cx, -0.04, cz, curbMat, false, o.id);
+        addBox(1.8, 0.062, 0.08, cx - 9.2, -0.035, cz, lineWhite, false, o.id);
+        addBox(1.8, 0.062, 0.08, cx + 9.2, -0.035, cz, lineWhite, false, o.id);
+        const boundR = Math.min(o.w, o.h) * 0.43;
+        const oval = new T.Mesh(new T.RingGeometry(boundR - 0.16, boundR + 0.16, 64), lineWhite);
+        oval.rotation.x = -Math.PI / 2;
+        oval.scale.set((o.w / Math.min(o.w, o.h)) * 0.92, 1, 1);
+        oval.position.set(cx, -0.015, cz);
+        oval.userData["objectId"] = o.id;
+        group.add(oval);
       } else if (o.w > 20 && o.h > 15) {
         // Courtyard concrete walkway perimeter (top = +0.052)
         addBox(o.w + 1.4, 0.06, 1.4, cx, 0.022, o.y, walkMat, false, o.id);
@@ -305,7 +401,10 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
       if (o.points && o.points.length >= 3) {
         const ccw = ensureCCW(o.points.map(([px, py]) => [px, -py] as [number, number]));
         const shape = new T.Shape(ccw.map(([px, py]) => new T.Vector2(px, py)));
-        const mesh = new T.Mesh(new T.ExtrudeGeometry(shape, { depth: 0.06, bevelEnabled: false }), roadMat);
+        const mesh = new T.Mesh(
+          new T.ExtrudeGeometry(shape, { depth: 0.06, bevelEnabled: false }),
+          roadMat,
+        );
         mesh.rotation.x = -Math.PI / 2;
         mesh.position.y = -0.04;
         mesh.receiveShadow = true;
@@ -323,6 +422,27 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
           pose.updateMatrix();
           dashes.push(pose.matrix.clone());
         }
+        // Subtle campus streetlamps along major avenues
+        if (len >= 45) {
+          const step = len > 120 ? 32 : 26;
+          for (let t = 14; t <= len - 14; t += step) {
+            const side = Math.min(o.w, o.h) / 2 + 0.9;
+            lampSpots.push([alongX ? o.x + t : cx + side, alongX ? cz + side : o.y + t]);
+          }
+        }
+        // Crisp pedestrian zebra crossing near the start of key avenues
+        if (len >= 50) {
+          const stripes = 6;
+          const span = Math.min(o.w, o.h) - 1.2;
+          for (let s = 0; s < stripes; s++) {
+            const off = -span / 2 + ((s + 0.5) * span) / stripes;
+            pose.position.set(alongX ? o.x + 12 : cx + off, 0.033, alongX ? cz + off : o.y + 12);
+            pose.rotation.set(0, 0, 0);
+            pose.scale.set(alongX ? 2.4 : 0.52, 0.012, alongX ? 0.52 : 2.4);
+            pose.updateMatrix();
+            dashes.push(pose.matrix.clone());
+          }
+        }
       }
     } else if (o.type === "court") {
       const alongX = o.w >= o.h;
@@ -336,7 +456,24 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
       const keyW = Math.min(4.9, wid * 0.34);
       for (const s of [-1, 1]) {
         const off = s * (len / 2 - keyL / 2);
-        addBox(alongX ? keyL : keyW, 0.06, alongX ? keyW : keyL, alongX ? cx + off : cx, 0.064, alongX ? cz : cz + off, courtKey, false, o.id);
+        addBox(
+          alongX ? keyL : keyW,
+          0.06,
+          alongX ? keyW : keyL,
+          alongX ? cx + off : cx,
+          0.064,
+          alongX ? cz : cz + off,
+          courtKey,
+          false,
+          o.id,
+        );
+        // Free-throw circle
+        const ftOff = s * (len / 2 - keyL);
+        const ftRing = new T.Mesh(new T.RingGeometry(1.72, 1.84, 24), lineWhite);
+        ftRing.rotation.x = -Math.PI / 2;
+        ftRing.position.set(alongX ? cx + ftOff : cx, 0.109, alongX ? cz : cz + ftOff);
+        ftRing.userData["objectId"] = o.id;
+        group.add(ftRing);
       }
       addBox(o.w, 0.06, 0.12, cx, 0.076, o.y, lineWhite, false, o.id);
       addBox(o.w, 0.06, 0.12, cx, 0.076, o.y + o.h, lineWhite, false, o.id);
@@ -372,16 +509,74 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
         const rx = alongX ? px - s * 1.98 : px;
         const rz = alongX ? pz : pz - s * 1.98;
         addBox(0.22, 3.65, 0.22, px, 1.825, pz, steelMat, true, o.id);
-        addBox(alongX ? 1.75 : 0.18, 0.18, alongX ? 0.18 : 1.75, alongX ? px - s * 0.85 : px, 3.45, alongX ? pz : pz - s * 0.85, steelMat, true, o.id);
-        addBox(alongX ? 0.06 : 1.8, 1.05, alongX ? 1.8 : 0.06, bx, 3.52, bz, glassBoard, false, o.id);
-        addBox(alongX ? 0.08 : 1.84, 0.06, alongX ? 1.84 : 0.08, bx, 3.0, bz, steelMat, false, o.id);
-        addBox(alongX ? 0.08 : 1.84, 0.06, alongX ? 1.84 : 0.08, bx, 4.04, bz, steelMat, false, o.id);
+        addBox(
+          alongX ? 1.75 : 0.18,
+          0.18,
+          alongX ? 0.18 : 1.75,
+          alongX ? px - s * 0.85 : px,
+          3.45,
+          alongX ? pz : pz - s * 0.85,
+          steelMat,
+          true,
+          o.id,
+        );
+        addBox(
+          alongX ? 0.06 : 1.8,
+          1.05,
+          alongX ? 1.8 : 0.06,
+          bx,
+          3.52,
+          bz,
+          glassBoard,
+          false,
+          o.id,
+        );
+        addBox(
+          alongX ? 0.08 : 1.84,
+          0.06,
+          alongX ? 1.84 : 0.08,
+          bx,
+          3.0,
+          bz,
+          steelMat,
+          false,
+          o.id,
+        );
+        addBox(
+          alongX ? 0.08 : 1.84,
+          0.06,
+          alongX ? 1.84 : 0.08,
+          bx,
+          4.04,
+          bz,
+          steelMat,
+          false,
+          o.id,
+        );
+        // White shooter's square on backboard
+        addBox(
+          alongX ? 0.075 : 0.56,
+          0.42,
+          alongX ? 0.56 : 0.075,
+          bx,
+          3.3,
+          bz,
+          lineWhite,
+          false,
+          o.id,
+        );
         const rim = new T.Mesh(sharedRimGeo, rimOrange);
         rim.rotation.x = Math.PI / 2;
         rim.position.set(rx, 3.05, rz);
         rim.userData["objectId"] = o.id;
         group.add(rim);
+        const net = new T.Mesh(sharedNetGeo, sharedNetMat);
+        net.position.set(rx, 2.83, rz);
+        net.userData["objectId"] = o.id;
+        group.add(net);
       }
+      // Corner court lamps
+      lampSpots.push([o.x - 1.2, o.y - 1.2], [o.x + o.w + 1.2, o.y + o.h + 1.2]);
     } else if (o.type === "building") {
       const isSvitStyle = o.category === "svit" || /\bsvfc\b|civil\s*\/\s*mech/i.test(o.name);
       if (isSvitStyle) {
@@ -391,13 +586,25 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
         const actualH = floors * storeyH;
         const wallColor = o.color || "#f3e4c9";
         const winBatches = new Map<string, T.Matrix4[]>();
-        const pushWin = (color: string, px: number, py: number, pz: number, angle: number, bw: number, bh: number, bd: number) => {
+        const pushWin = (
+          color: string,
+          px: number,
+          py: number,
+          pz: number,
+          angle: number,
+          bw: number,
+          bh: number,
+          bd: number,
+        ) => {
           pose.position.set(px, py, pz);
           pose.rotation.set(0, angle, 0);
           pose.scale.set(bw, bh, bd);
           pose.updateMatrix();
           let list = winBatches.get(color);
-          if (!list) { list = []; winBatches.set(color, list); }
+          if (!list) {
+            list = [];
+            winBatches.set(color, list);
+          }
           list.push(pose.matrix.clone());
         };
 
@@ -406,18 +613,118 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
         // Terracotta ground plinth & inter-floor cornice bands (exact SVIT palette)
         addBox(o.w + 0.16, 0.42, o.h + 0.16, cx, 0.21, cz, mat("#ae6839", 0.72, 0.05), false, o.id);
         for (let lv = 1; lv < floors; lv++) {
-          addBox(o.w + 0.22, 0.26, o.h + 0.22, cx, lv * storeyH, cz, mat("#d99b58", 0.72, 0.05), false, o.id);
+          addBox(
+            o.w + 0.22,
+            0.26,
+            o.h + 0.22,
+            cx,
+            lv * storeyH,
+            cz,
+            mat("#d99b58", 0.72, 0.05),
+            false,
+            o.id,
+          );
         }
         // Roof slab + parapet wall + coping strip
-        addBox(o.w + 0.3, 0.25, o.h + 0.3, cx, actualH + 0.125, cz, mat("#e6dfce", 0.85, 0.03), true, o.id);
-        addBox(o.w + 0.2, 0.9, 0.22, cx, actualH + 0.7, o.y, mat(wallColor, 0.86, 0.02), false, o.id);
-        addBox(o.w + 0.2, 0.9, 0.22, cx, actualH + 0.7, o.y + o.h, mat(wallColor, 0.86, 0.02), false, o.id);
-        addBox(0.22, 0.9, o.h + 0.2, o.x, actualH + 0.7, cz, mat(wallColor, 0.86, 0.02), false, o.id);
-        addBox(0.22, 0.9, o.h + 0.2, o.x + o.w, actualH + 0.7, cz, mat(wallColor, 0.86, 0.02), false, o.id);
-        addBox(o.w + 0.34, 0.1, 0.3, cx, actualH + 1.18, o.y, mat("#d99b58", 0.72, 0.05), false, o.id);
-        addBox(o.w + 0.34, 0.1, 0.3, cx, actualH + 1.18, o.y + o.h, mat("#d99b58", 0.72, 0.05), false, o.id);
-        addBox(0.3, 0.1, o.h + 0.34, o.x, actualH + 1.18, cz, mat("#d99b58", 0.72, 0.05), false, o.id);
-        addBox(0.3, 0.1, o.h + 0.34, o.x + o.w, actualH + 1.18, cz, mat("#d99b58", 0.72, 0.05), false, o.id);
+        addBox(
+          o.w + 0.3,
+          0.25,
+          o.h + 0.3,
+          cx,
+          actualH + 0.125,
+          cz,
+          mat("#e6dfce", 0.85, 0.03),
+          true,
+          o.id,
+        );
+        addBox(
+          o.w + 0.2,
+          0.9,
+          0.22,
+          cx,
+          actualH + 0.7,
+          o.y,
+          mat(wallColor, 0.86, 0.02),
+          false,
+          o.id,
+        );
+        addBox(
+          o.w + 0.2,
+          0.9,
+          0.22,
+          cx,
+          actualH + 0.7,
+          o.y + o.h,
+          mat(wallColor, 0.86, 0.02),
+          false,
+          o.id,
+        );
+        addBox(
+          0.22,
+          0.9,
+          o.h + 0.2,
+          o.x,
+          actualH + 0.7,
+          cz,
+          mat(wallColor, 0.86, 0.02),
+          false,
+          o.id,
+        );
+        addBox(
+          0.22,
+          0.9,
+          o.h + 0.2,
+          o.x + o.w,
+          actualH + 0.7,
+          cz,
+          mat(wallColor, 0.86, 0.02),
+          false,
+          o.id,
+        );
+        addBox(
+          o.w + 0.34,
+          0.1,
+          0.3,
+          cx,
+          actualH + 1.18,
+          o.y,
+          mat("#d99b58", 0.72, 0.05),
+          false,
+          o.id,
+        );
+        addBox(
+          o.w + 0.34,
+          0.1,
+          0.3,
+          cx,
+          actualH + 1.18,
+          o.y + o.h,
+          mat("#d99b58", 0.72, 0.05),
+          false,
+          o.id,
+        );
+        addBox(
+          0.3,
+          0.1,
+          o.h + 0.34,
+          o.x,
+          actualH + 1.18,
+          cz,
+          mat("#d99b58", 0.72, 0.05),
+          false,
+          o.id,
+        );
+        addBox(
+          0.3,
+          0.1,
+          o.h + 0.34,
+          o.x + o.w,
+          actualH + 1.18,
+          cz,
+          mat("#d99b58", 0.72, 0.05),
+          false,
+          o.id,
+        );
 
         // Modular SVIT window bays (aluminum frames, mullions, transoms, tinted glass, chajjas & pilasters) on all 4 sides
         const sides: [number, number, number, number][] = [
@@ -427,37 +734,125 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
           [o.x, o.y + o.h, o.x, o.y],
         ];
         for (const [x1, z1, x2, z2] of sides) {
-          const dx = x2 - x1, dz = z2 - z1;
+          const dx = x2 - x1,
+            dz = z2 - z1;
           const length = Math.hypot(dx, dz);
           const angle = -Math.atan2(dz, dx);
-          const ux = dx / length, uz = dz / length;
+          const ux = dx / length,
+            uz = dz / length;
           // Outward normal for clockwise winding in (x, z)
-          const nx = uz, nz = -ux;
+          const nx = uz,
+            nz = -ux;
           const bays = Math.max(1, Math.round(length / 5.5));
           const bay = length / bays;
           const winW = Math.min(2.2, bay * 0.52);
-          const sillY = 1.05, lintelY = 2.65, winH = lintelY - sillY;
+          const sillY = 1.05,
+            lintelY = 2.65,
+            winH = lintelY - sillY;
 
           for (let lv = 0; lv < floors; lv++) {
             const by = lv * storeyH;
             for (let j = 0; j < bays; j++) {
               const dist = (j + 0.5) * bay;
-              const mx = x1 + ux * dist, mz = z1 + uz * dist;
+              const mx = x1 + ux * dist,
+                mz = z1 + uz * dist;
               // Sill, lintel & sunshade chajja projecting outward
-              pushWin("#c99c66", mx + nx * 0.06, by + sillY - 0.04, mz + nz * 0.06, angle, winW + 0.26, 0.09, 0.16);
-              pushWin("#dfd2b8", mx + nx * 0.05, by + lintelY + 0.06, mz + nz * 0.05, angle, winW + 0.22, 0.12, 0.14);
-              pushWin("#d99b58", mx + nx * 0.21, by + lintelY + 0.14, mz + nz * 0.21, angle, winW + 0.36, 0.07, 0.42);
+              pushWin(
+                "#c99c66",
+                mx + nx * 0.06,
+                by + sillY - 0.04,
+                mz + nz * 0.06,
+                angle,
+                winW + 0.26,
+                0.09,
+                0.16,
+              );
+              pushWin(
+                "#dfd2b8",
+                mx + nx * 0.05,
+                by + lintelY + 0.06,
+                mz + nz * 0.05,
+                angle,
+                winW + 0.22,
+                0.12,
+                0.14,
+              );
+              pushWin(
+                "#d99b58",
+                mx + nx * 0.21,
+                by + lintelY + 0.14,
+                mz + nz * 0.21,
+                angle,
+                winW + 0.36,
+                0.07,
+                0.42,
+              );
               // Glass pane slightly outside wall face
-              pushWin("#4d8296", mx + nx * 0.04, by + (sillY + lintelY) / 2, mz + nz * 0.04, angle, Math.max(0.05, winW - 0.09), winH - 0.08, 0.04);
+              pushWin(
+                "#4d8296",
+                mx + nx * 0.04,
+                by + (sillY + lintelY) / 2,
+                mz + nz * 0.04,
+                angle,
+                Math.max(0.05, winW - 0.09),
+                winH - 0.08,
+                0.04,
+              );
               // Aluminum outer jambs, center mullion & transom bar
               const jOff = winW / 2 - 0.035;
-              pushWin("#a5ab9e", mx - ux * jOff + nx * 0.06, by + (sillY + lintelY) / 2, mz - uz * jOff + nz * 0.06, angle, 0.07, winH, 0.07);
-              pushWin("#a5ab9e", mx + ux * jOff + nx * 0.06, by + (sillY + lintelY) / 2, mz + uz * jOff + nz * 0.06, angle, 0.07, winH, 0.07);
-              pushWin("#a5ab9e", mx + nx * 0.06, by + (sillY + lintelY) / 2, mz + nz * 0.06, angle, 0.055, winH, 0.07);
-              pushWin("#a5ab9e", mx + nx * 0.06, by + sillY + winH * 0.68, mz + nz * 0.06, angle, winW, 0.05, 0.07);
+              pushWin(
+                "#a5ab9e",
+                mx - ux * jOff + nx * 0.06,
+                by + (sillY + lintelY) / 2,
+                mz - uz * jOff + nz * 0.06,
+                angle,
+                0.07,
+                winH,
+                0.07,
+              );
+              pushWin(
+                "#a5ab9e",
+                mx + ux * jOff + nx * 0.06,
+                by + (sillY + lintelY) / 2,
+                mz + uz * jOff + nz * 0.06,
+                angle,
+                0.07,
+                winH,
+                0.07,
+              );
+              pushWin(
+                "#a5ab9e",
+                mx + nx * 0.06,
+                by + (sillY + lintelY) / 2,
+                mz + nz * 0.06,
+                angle,
+                0.055,
+                winH,
+                0.07,
+              );
+              pushWin(
+                "#a5ab9e",
+                mx + nx * 0.06,
+                by + sillY + winH * 0.68,
+                mz + nz * 0.06,
+                angle,
+                winW,
+                0.05,
+                0.07,
+              );
               // Vertical pilaster column between bays
-              const px = x1 + ux * (j * bay), pz = z1 + uz * (j * bay);
-              pushWin("#e1ae76", px + nx * 0.06, by + storeyH / 2, pz + nz * 0.06, angle, 0.28, storeyH, 0.14);
+              const px = x1 + ux * (j * bay),
+                pz = z1 + uz * (j * bay);
+              pushWin(
+                "#e1ae76",
+                px + nx * 0.06,
+                by + storeyH / 2,
+                pz + nz * 0.06,
+                angle,
+                0.28,
+                storeyH,
+                0.14,
+              );
             }
           }
         }
@@ -477,14 +872,111 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
         }
       } else {
         const h = o.blockHeight ?? 7.5;
+        const storeys = Math.max(1, Math.round(h / 3.4));
+        const actualStoreyH = h / storeys;
         const wallMat = mat(o.color || "#7f2c4a", 0.84);
         addBox(o.w, h, o.h, cx, h / 2, cz, wallMat, true, o.id);
-        if (h <= 6.8) addBox(o.w + 0.35, Math.min(1.4, h * 0.25), o.h + 0.35, cx, h * 0.34, cz, wallCream, false, o.id);
+        // Plinth & horizontal cornice floor bands
+        addBox(o.w + 0.24, 0.36, o.h + 0.24, cx, 0.18, cz, mat("#8c877d", 0.88), false, o.id);
+        for (let lv = 1; lv < storeys; lv++) {
+          addBox(o.w + 0.28, 0.22, o.h + 0.28, cx, lv * actualStoreyH, cz, wallCream, false, o.id);
+        }
+        // Roof slab + parapet + coping
         addBox(o.w + 0.5, 0.35, o.h + 0.5, cx, h + 0.175, cz, roofSlate, true, o.id);
-        addBox(o.w + 0.3, 0.55, 0.25, cx, h + 0.5, o.y, wallCream, false, o.id);
-        addBox(o.w + 0.3, 0.55, 0.25, cx, h + 0.5, o.y + o.h, wallCream, false, o.id);
-        addBox(0.25, 0.55, o.h + 0.3, o.x, h + 0.5, cz, wallCream, false, o.id);
-        addBox(0.25, 0.55, o.h + 0.3, o.x + o.w, h + 0.5, cz, wallCream, false, o.id);
+        addBox(o.w + 0.3, 0.65, 0.25, cx, h + 0.6, o.y, wallCream, false, o.id);
+        addBox(o.w + 0.3, 0.65, 0.25, cx, h + 0.6, o.y + o.h, wallCream, false, o.id);
+        addBox(0.25, 0.65, o.h + 0.3, o.x, h + 0.6, cz, wallCream, false, o.id);
+        addBox(0.25, 0.65, o.h + 0.3, o.x + o.w, h + 0.6, cz, wallCream, false, o.id);
+
+        // Instanced window bays & frames on all 4 sides
+        const bGlass: T.Matrix4[] = [];
+        const bFrames: T.Matrix4[] = [];
+        const bShades: T.Matrix4[] = [];
+        const sides: [number, number, number, number][] = [
+          [o.x, o.y, o.x + o.w, o.y],
+          [o.x + o.w, o.y, o.x + o.w, o.y + o.h],
+          [o.x + o.w, o.y + o.h, o.x, o.y + o.h],
+          [o.x, o.y + o.h, o.x, o.y],
+        ];
+        for (const [x1, z1, x2, z2] of sides) {
+          const dx = x2 - x1;
+          const dz = z2 - z1;
+          const length = Math.hypot(dx, dz);
+          const angle = -Math.atan2(dz, dx);
+          const ux = dx / length;
+          const uz = dz / length;
+          const nx = uz;
+          const nz = -ux;
+          const bays = Math.max(1, Math.round(length / 4.8));
+          const bay = length / bays;
+          const winW = Math.min(1.9, bay * 0.48);
+          const winH = Math.min(1.35, actualStoreyH * 0.46);
+          for (let lv = 0; lv < storeys; lv++) {
+            const wy = lv * actualStoreyH + actualStoreyH * 0.54;
+            for (let j = 0; j < bays; j++) {
+              const d = (j + 0.5) * bay;
+              const mx = x1 + ux * d;
+              const mz = z1 + uz * d;
+              pose.position.set(mx + nx * 0.045, wy, mz + nz * 0.045);
+              pose.rotation.set(0, angle, 0);
+              pose.scale.set(winW, winH, 0.05);
+              pose.updateMatrix();
+              bGlass.push(pose.matrix.clone());
+
+              pose.position.set(mx + nx * 0.06, wy - winH / 2 - 0.04, mz + nz * 0.06);
+              pose.scale.set(winW + 0.22, 0.08, 0.16);
+              pose.updateMatrix();
+              bFrames.push(pose.matrix.clone());
+
+              pose.position.set(mx + nx * 0.18, wy + winH / 2 + 0.08, mz + nz * 0.18);
+              pose.scale.set(winW + 0.34, 0.08, 0.38);
+              pose.updateMatrix();
+              bShades.push(pose.matrix.clone());
+            }
+          }
+        }
+        if (bGlass.length) {
+          const gInst = new T.InstancedMesh(unitBox, mat("#3b667c", 0.14, 0.28, -2), bGlass.length);
+          bGlass.forEach((m, i) => gInst.setMatrixAt(i, m));
+          gInst.instanceMatrix.needsUpdate = true;
+          gInst.computeBoundingSphere();
+          gInst.userData["objectId"] = o.id;
+          gInst.userData["isWindowGlass"] = true;
+          group.add(gInst);
+        }
+        if (bFrames.length) {
+          const fInst = new T.InstancedMesh(unitBox, wallCream, bFrames.length);
+          bFrames.forEach((m, i) => fInst.setMatrixAt(i, m));
+          fInst.instanceMatrix.needsUpdate = true;
+          fInst.computeBoundingSphere();
+          fInst.userData["objectId"] = o.id;
+          group.add(fInst);
+        }
+        if (bShades.length) {
+          const sInst = new T.InstancedMesh(unitBox, mat("#d9cbb0", 0.8), bShades.length);
+          bShades.forEach((m, i) => sInst.setMatrixAt(i, m));
+          sInst.instanceMatrix.needsUpdate = true;
+          sInst.computeBoundingSphere();
+          sInst.userData["objectId"] = o.id;
+          group.add(sInst);
+        }
+        // Subtle rooftop stair mumty & water tanks on taller hostels
+        if (storeys >= 2 && Math.min(o.w, o.h) >= 10) {
+          addBox(4.2, 2.3, 3.8, o.x + o.w * 0.22, h + 1.4, o.y + o.h * 0.28, wallCream, true, o.id);
+          addBox(
+            4.6,
+            0.22,
+            4.2,
+            o.x + o.w * 0.22,
+            h + 2.66,
+            o.y + o.h * 0.28,
+            roofSlate,
+            true,
+            o.id,
+          );
+          waterTankSpots.push([o.x + o.w * 0.72, h + 1.18, o.y + o.h * 0.35]);
+          if (o.w >= 30) waterTankSpots.push([o.x + o.w * 0.8, h + 1.18, o.y + o.h * 0.35]);
+        }
       }
     } else if (o.type === "tree") {
       if (o.category === "palm" || /palm/i.test(o.name)) palmTrees.push(o);
@@ -501,76 +993,163 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     group.add(dashMesh);
   }
 
+  if (waterTankSpots.length) {
+    const tankMat = mat("#2d5f8a", 0.48, 0.08);
+    const tanks = new T.InstancedMesh(sharedWaterTankGeo, tankMat, waterTankSpots.length);
+    waterTankSpots.forEach(([x, y, z], i) => {
+      pose.position.set(x, y, z);
+      pose.rotation.set(0, 0, 0);
+      pose.scale.set(1, 1, 1);
+      pose.updateMatrix();
+      tanks.setMatrixAt(i, pose.matrix);
+    });
+    tanks.instanceMatrix.needsUpdate = true;
+    tanks.computeBoundingSphere();
+    tanks.castShadow = true;
+    tanks.receiveShadow = true;
+    group.add(tanks);
+  }
+
+  if (lampSpots.length) {
+    const poles = new T.InstancedMesh(sharedLampPoleGeo, steelMat, lampSpots.length);
+    const bulbMat = new T.MeshStandardMaterial({
+      color: "#fff4d6",
+      emissive: "#ffcb77",
+      emissiveIntensity: 0.2,
+      roughness: 0.25,
+      metalness: 0.05,
+    });
+    const bulbs = new T.InstancedMesh(sharedLampBulbGeo, bulbMat, lampSpots.length);
+    bulbs.userData["isLampBulb"] = true;
+    lampSpots.forEach(([lx, lz], i) => {
+      pose.position.set(lx, 2.2, lz);
+      pose.rotation.set(0, 0, 0);
+      pose.scale.set(1, 1, 1);
+      pose.updateMatrix();
+      poles.setMatrixAt(i, pose.matrix);
+      pose.position.set(lx, 4.5, lz);
+      pose.scale.set(1, 1, 1);
+      pose.updateMatrix();
+      bulbs.setMatrixAt(i, pose.matrix);
+    });
+    poles.instanceMatrix.needsUpdate = bulbs.instanceMatrix.needsUpdate = true;
+    poles.computeBoundingSphere();
+    bulbs.computeBoundingSphere();
+    poles.castShadow = true;
+    group.add(poles, bulbs);
+  }
+
   if (leafyTrees.length) {
     const trunks = new T.InstancedMesh(sharedTrunkGeo, trunkMat, leafyTrees.length);
-    const crownsA = new T.InstancedMesh(sharedCrownGeo, leafDark, leafyTrees.length);
-    const crownsB = new T.InstancedMesh(sharedCrownGeo, leafMid, leafyTrees.length);
-    const crownsC = new T.InstancedMesh(sharedCrownGeo, leafLight, leafyTrees.length);
+    const crowns = new T.InstancedMesh(sharedCrownGeo, sharedLeafMat, leafyTrees.length * 3);
+    const shadesDark = [new T.Color("#29582c"), new T.Color("#2f6331"), new T.Color("#36612d")];
+    const shadesMid = [new T.Color("#3e7a3a"), new T.Color("#437f3e"), new T.Color("#4f853c")];
+    const shadesLight = [new T.Color("#5c9648"), new T.Color("#68a14d"), new T.Color("#72a650")];
 
     leafyTrees.forEach((t, i) => {
       const tx = t.x + t.w / 2;
       const tz = t.y + t.h / 2;
-      const sc = Math.max(0.5, Math.min(2.6, Math.min(t.w, t.h) / 3.8));
-      const trunkH = 2.8 * sc;
+      const jitter = ((i * 73) % 13) / 13;
+      const sc = Math.max(0.5, Math.min(2.6, Math.min(t.w, t.h) / 3.8)) * (0.9 + jitter * 0.24);
+      const trunkH = 2.75 * sc;
+      const yaw = (i * 1.73) % (Math.PI * 2);
+
       pose.position.set(tx, trunkH / 2, tz);
-      pose.rotation.set(0, (i * 1.7) % (Math.PI * 2), 0);
+      pose.rotation.set(0.03 * (jitter - 0.5), yaw, 0.03 * (i % 2 ? 1 : -1));
       pose.scale.set(sc, trunkH, sc);
       pose.updateMatrix();
       trunks.setMatrixAt(i, pose.matrix);
 
-      pose.position.set(tx, trunkH + 1.15 * sc, tz);
-      pose.scale.set(1.65 * sc, 1.35 * sc, 1.65 * sc);
+      const base = i * 3;
+      pose.position.set(tx, trunkH + 1.1 * sc, tz);
+      pose.rotation.set(0, yaw, 0);
+      pose.scale.set(1.65 * sc, 1.32 * sc, 1.65 * sc);
       pose.updateMatrix();
-      crownsA.setMatrixAt(i, pose.matrix);
+      crowns.setMatrixAt(base, pose.matrix);
+      crowns.setColorAt(base, shadesDark[i % shadesDark.length]);
 
-      pose.position.set(tx + 0.55 * sc, trunkH + 1.65 * sc, tz - 0.35 * sc);
-      pose.scale.set(1.25 * sc, 1.1 * sc, 1.25 * sc);
+      pose.position.set(
+        tx + Math.cos(yaw) * 0.62 * sc,
+        trunkH + 1.62 * sc,
+        tz + Math.sin(yaw) * 0.45 * sc,
+      );
+      pose.scale.set(1.26 * sc, 1.1 * sc, 1.24 * sc);
       pose.updateMatrix();
-      crownsB.setMatrixAt(i, pose.matrix);
+      crowns.setMatrixAt(base + 1, pose.matrix);
+      crowns.setColorAt(base + 1, shadesMid[(i + 1) % shadesMid.length]);
 
-      pose.position.set(tx - 0.45 * sc, trunkH + 1.9 * sc, tz + 0.42 * sc);
-      pose.scale.set(1.05 * sc, 0.95 * sc, 1.05 * sc);
+      pose.position.set(
+        tx - Math.cos(yaw + 0.6) * 0.5 * sc,
+        trunkH + 1.88 * sc,
+        tz - Math.sin(yaw + 0.6) * 0.46 * sc,
+      );
+      pose.scale.set(1.06 * sc, 0.96 * sc, 1.04 * sc);
       pose.updateMatrix();
-      crownsC.setMatrixAt(i, pose.matrix);
+      crowns.setMatrixAt(base + 2, pose.matrix);
+      crowns.setColorAt(base + 2, shadesLight[(i + 2) % shadesLight.length]);
     });
     const leafyIds = leafyTrees.map((t) => t.id);
-    for (const m of [trunks, crownsA, crownsB, crownsC]) {
-      m.instanceMatrix.needsUpdate = true;
-      m.computeBoundingSphere();
-      m.castShadow = m !== trunks;
-      m.receiveShadow = true;
-      m.userData["objectIds"] = leafyIds;
-      group.add(m);
-    }
+    trunks.instanceMatrix.needsUpdate = true;
+    crowns.instanceMatrix.needsUpdate = true;
+    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+    trunks.computeBoundingSphere();
+    crowns.computeBoundingSphere();
+    trunks.castShadow = false;
+    crowns.castShadow = true;
+    trunks.receiveShadow = crowns.receiveShadow = true;
+    trunks.userData["objectIds"] = leafyIds;
+    crowns.userData["objectIds"] = leafyIds;
+    group.add(trunks, crowns);
   }
 
   if (palmTrees.length) {
+    const frondCount = 8;
     const palmTrunks = new T.InstancedMesh(sharedPalmTrunkGeo, trunkMat, palmTrees.length);
-    const fronds = new T.InstancedMesh(sharedFrondGeo, leafLight, palmTrees.length);
+    const fronds = new T.InstancedMesh(
+      sharedFrondGeo,
+      sharedFrondMat,
+      palmTrees.length * frondCount,
+    );
+    const palmShades = [new T.Color("#3f7c3c"), new T.Color("#4f9142"), new T.Color("#63a34a")];
+    let fIdx = 0;
+
     palmTrees.forEach((p, i) => {
       const px = p.x + p.w / 2;
       const pz = p.y + p.h / 2;
       const sc = Math.max(0.55, Math.min(2.2, Math.min(p.w, p.h) / 4.4));
-      pose.position.set(px, 3.1 * sc, pz);
-      pose.rotation.set(0.06 * ((i % 3) - 1), i * 1.1, 0.05 * (i % 2 ? 1 : -1));
+      const tiltX = 0.07 * ((i % 3) - 1);
+      const tiltZ = 0.06 * (i % 2 ? 1 : -1);
+      pose.position.set(px, 3.15 * sc, pz);
+      pose.rotation.set(tiltX, i * 1.1, tiltZ);
       pose.scale.set(sc, sc, sc);
       pose.updateMatrix();
       palmTrunks.setMatrixAt(i, pose.matrix);
 
-      pose.position.set(px, 6.1 * sc, pz);
-      pose.rotation.set(Math.PI, i * 0.9, 0);
-      pose.scale.set(sc, 0.7 * sc, sc);
-      pose.updateMatrix();
-      fronds.setMatrixAt(i, pose.matrix);
+      // Crown top offset matching tilted trunk tip
+      const crownX = px + Math.sin(tiltZ) * 3.1 * sc;
+      const crownY = 6.2 * sc;
+      const crownZ = pz - Math.sin(tiltX) * 3.1 * sc;
+      for (let f = 0; f < frondCount; f++) {
+        const yaw = (f / frondCount) * Math.PI * 2 + i * 0.7;
+        const pitch = f % 2 === 0 ? -0.18 : 0.08;
+        pose.position.set(crownX, crownY, crownZ);
+        pose.rotation.set(pitch, yaw, 0);
+        pose.scale.set(sc * (0.92 + (f % 3) * 0.1), sc, sc * (0.88 + (f % 2) * 0.18));
+        pose.updateMatrix();
+        fronds.setMatrixAt(fIdx, pose.matrix);
+        fronds.setColorAt(fIdx++, palmShades[(f + i) % palmShades.length]);
+      }
     });
     const palmIds = palmTrees.map((p) => p.id);
     palmTrunks.userData["objectIds"] = palmIds;
     fronds.userData["objectIds"] = palmIds;
     palmTrunks.instanceMatrix.needsUpdate = true;
     fronds.instanceMatrix.needsUpdate = true;
+    if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
     palmTrunks.computeBoundingSphere();
     fronds.computeBoundingSphere();
     palmTrunks.castShadow = fronds.castShadow = true;
+    fronds.receiveShadow = true;
     group.add(palmTrunks, fronds);
   }
 

@@ -25,7 +25,9 @@ export function buildStorey(
   objects: MapObject[],
   level: number,
   makeCanvas?: Parameters<typeof roomNameplates>[1],
+  options: { includeFacade?: boolean } = {},
 ) {
+  const { includeFacade = true } = options;
   // Unlike the walkthrough there is no separate facade hiding perimeter walls.
   const extraWindows = campusClassroomWindows(objects);
   const fixtures = [
@@ -99,42 +101,55 @@ export function buildStorey(
     } else if (type === "elevator") {
       parts.add(campusLift(o));
     } else if (type === "corridor" || type === "lobby") {
-      box(cx, 0.003, cz, w, 0.006, d, "#c4d6cf");
+      if (!o.points || o.points.length < 3) {
+        box(cx, 0.003, cz, w, 0.006, d, "#c4d6cf");
+      } else {
+        const tile = new T.Mesh(
+          new T.ShapeGeometry(new T.Shape(o.points.map(([a, b]) => new T.Vector2(a, -b)))),
+          new T.MeshStandardMaterial({ color: "#c4d6cf", roughness: 0.72 }),
+        );
+        tile.rotation.x = -Math.PI / 2;
+        tile.position.y = 0.006;
+        tile.receiveShadow = true;
+        group.add(tile);
+      }
     }
   }
-  // Frame the diagonal entrance. Leave the central pair of bays open at grade.
-  const [ax, az] = outline.points![3],
-    [bx, bz] = outline.points![4];
-  const span = Math.hypot(bx - ax, bz - az),
-    angle = -Math.atan2(bz - az, bx - ax);
-  const bays = 10;
-  for (let i = 0; i <= bays; i++) {
-    const t = i / bays;
-    if (level || i !== 5)
-      box(
-        ax + (bx - ax) * t,
-        CLEAR_HEIGHT / 2,
-        az + (bz - az) * t,
-        0.19,
-        CLEAR_HEIGHT,
-        0.22,
-        "#334e59",
-      ).rotation.y = angle;
-    if (i === bays || (!level && (i === 4 || i === 5))) continue;
-    const glass = windowFrame(span / bays - 0.13, CLEAR_HEIGHT - 0.2, 0.12);
-    glass.position.set(ax + (bx - ax) * (t + 0.05), 0.1, az + (bz - az) * (t + 0.05));
-    glass.rotation.y = angle;
-    parts.add(glass);
+  if (includeFacade) {
+    // Frame the diagonal entrance. Leave the central pair of bays open at grade.
+    const [ax, az] = outline.points![3],
+      [bx, bz] = outline.points![4];
+    const span = Math.hypot(bx - ax, bz - az),
+      angle = -Math.atan2(bz - az, bx - ax);
+    const bays = 10;
+    for (let i = 0; i <= bays; i++) {
+      const t = i / bays;
+      if (level || i !== 5)
+        box(
+          ax + (bx - ax) * t,
+          CLEAR_HEIGHT / 2,
+          az + (bz - az) * t,
+          0.19,
+          CLEAR_HEIGHT,
+          0.22,
+          "#334e59",
+        ).rotation.y = angle;
+      if (i === bays || (!level && (i === 4 || i === 5))) continue;
+      const glass = windowFrame(span / bays - 0.13, CLEAR_HEIGHT - 0.2, 0.12);
+      glass.position.set(ax + (bx - ax) * (t + 0.05), 0.1, az + (bz - az) * (t + 0.05));
+      glass.rotation.y = angle;
+      parts.add(glass);
+    }
+    box(
+      (ax + bx) / 2,
+      CLEAR_HEIGHT - 0.14,
+      (az + bz) / 2,
+      span + 0.4,
+      0.28,
+      level ? 0.45 : 2.4,
+      "#41626d",
+    ).rotation.y = angle;
   }
-  box(
-    (ax + bx) / 2,
-    CLEAR_HEIGHT - 0.14,
-    (az + bz) / 2,
-    span + 0.4,
-    0.28,
-    level ? 0.45 : 2.4,
-    "#41626d",
-  ).rotation.y = angle;
   const slab = new T.Mesh(
     new T.ExtrudeGeometry(shape, { depth: SLAB_THICKNESS, bevelEnabled: false }),
     new T.MeshStandardMaterial({ color: "#e4e3d8", roughness: 0.8 }),

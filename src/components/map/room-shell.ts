@@ -719,29 +719,83 @@ export function courtyardGarden(court: MapObject) {
   grass.receiveShadow = true;
   garden.add(grass);
   if (Math.min(court.w,court.h)<3 || !court.name) return garden;
+  // Subtle paving border strip down center of longer courtyards
   const across = court.w > court.h;
-  const count = Math.max(1, Math.floor(Math.max(court.w,court.h)/5));
-  const trunks = new T.InstancedMesh(new T.BoxGeometry(.16,.8,.16), boxMaterial("#594936",false), count);
-  const canopies = new T.InstancedMesh(new T.IcosahedronGeometry(.77,1), boxMaterial("#40754e",false), count);
+  const longLen = Math.max(court.w, court.h);
+  const shortLen = Math.min(court.w, court.h);
+  if (longLen >= 10 && shortLen >= 6) {
+    const walk = box(
+      across ? longLen - 1.2 : 1.15,
+      0.04,
+      across ? 1.15 : longLen - 1.2,
+      "#d5cfc3",
+      court.x + court.w / 2,
+      0.035,
+      court.y + court.h / 2,
+    );
+    walk.receiveShadow = true;
+    garden.add(walk);
+  }
+  const count = Math.max(1, Math.floor(longLen / 5));
+  const trunks = new T.InstancedMesh(new T.CylinderGeometry(.08, .13, .95, 7), boxMaterial("#63462d", false), count);
+  const canopyMat = new T.MeshStandardMaterial({ color: "#ffffff", roughness: 0.88, metalness: 0.02 });
+  const canopies = new T.InstancedMesh(new T.IcosahedronGeometry(.82, 2), canopyMat, count * 2);
+  const shrubs = new T.InstancedMesh(new T.IcosahedronGeometry(.42, 1), boxMaterial("#3c7344", false), count * 2);
   const transform = new T.Object3D();
+  const palette = [new T.Color("#3b7345"), new T.Color("#4d8a4b"), new T.Color("#2f6339"), new T.Color("#5b9651")];
   let planted = 0;
+  let canopyIdx = 0;
+  let shrubIdx = 0;
   for (let i = 0; i < count; i++) {
     const position = (i + .5) / count;
     const x = court.x + court.w * (across ? position : .5);
     const z = court.y + court.h * (across ? .5 : position);
-    if (!containsPoint(court, x, z)) continue;
-    transform.scale.set(1, 1, 1);
-    transform.position.set(x, .4, z);
+    const offset = shortLen >= 6 ? (i % 2 === 0 ? -1.4 : 1.4) : 0;
+    const tx = x + (across ? 0 : offset);
+    const tz = z + (across ? offset : 0);
+    if (!containsPoint(court, tx, tz)) continue;
+    const sc = 0.86 + ((i * 37) % 10) * 0.035;
+    transform.rotation.set(0, i * 1.4, 0);
+    transform.scale.set(sc, sc, sc);
+    transform.position.set(tx, .48 * sc, tz);
     transform.updateMatrix();
     trunks.setMatrixAt(planted, transform.matrix);
-    transform.scale.y = 1.25;
-    transform.position.y = 1.03;
+
+    transform.scale.set(sc * 1.05, sc * 0.92, sc * 1.05);
+    transform.position.set(tx, 1.25 * sc, tz);
     transform.updateMatrix();
-    canopies.setMatrixAt(planted++, transform.matrix);
+    canopies.setMatrixAt(canopyIdx, transform.matrix);
+    canopies.setColorAt(canopyIdx++, palette[i % palette.length]);
+
+    transform.scale.set(sc * 0.78, sc * 0.72, sc * 0.78);
+    transform.position.set(tx + (i % 2 ? 0.34 : -0.34), 1.56 * sc, tz + 0.22);
+    transform.updateMatrix();
+    canopies.setMatrixAt(canopyIdx, transform.matrix);
+    canopies.setColorAt(canopyIdx++, palette[(i + 1) % palette.length]);
+
+    // Low ornamental planter shrub alongside
+    for (const sSide of [-1, 1]) {
+      const sx = tx + (across ? sSide * 0.9 : 0);
+      const sz = tz + (across ? 0 : sSide * 0.9);
+      if (!containsPoint(court, sx, sz)) continue;
+      transform.scale.set(0.85, 0.55, 0.85);
+      transform.position.set(sx, 0.22, sz);
+      transform.updateMatrix();
+      shrubs.setMatrixAt(shrubIdx++, transform.matrix);
+    }
+    planted++;
   }
-  trunks.count = canopies.count = planted;
+  trunks.count = planted;
+  canopies.count = canopyIdx;
+  shrubs.count = shrubIdx;
+  trunks.instanceMatrix.needsUpdate = true;
+  canopies.instanceMatrix.needsUpdate = true;
+  if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
+  shrubs.instanceMatrix.needsUpdate = true;
   canopies.castShadow = true;
-  garden.add(trunks, canopies);
+  shrubs.castShadow = true;
+  canopies.receiveShadow = shrubs.receiveShadow = true;
+  garden.add(trunks, canopies, shrubs);
   return garden;
 }
 
