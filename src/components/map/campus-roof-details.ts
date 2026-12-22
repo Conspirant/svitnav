@@ -243,7 +243,7 @@ export function buildCampusRoofDetails(objects: MapObject[]): T.Group {
     matrices.forEach((m, i) => inst.setMatrixAt(i, m));
     inst.instanceMatrix.needsUpdate = true;
     inst.computeBoundingSphere();
-    inst.castShadow = true;
+    inst.castShadow = false;
     inst.receiveShadow = true;
     if (isSolar) inst.userData["isSolar"] = true;
     group.add(inst);
@@ -263,7 +263,7 @@ export function buildCampusRoofDetails(objects: MapObject[]): T.Group {
     tanks.instanceMatrix.needsUpdate = lids.instanceMatrix.needsUpdate = true;
     tanks.computeBoundingSphere();
     lids.computeBoundingSphere();
-    tanks.castShadow = lids.castShadow = true;
+    tanks.castShadow = lids.castShadow = false;
     tanks.receiveShadow = true;
     group.add(tanks, lids);
   }

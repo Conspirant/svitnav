@@ -737,10 +737,10 @@ export function courtyardGarden(court: MapObject) {
     garden.add(walk);
   }
   const count = Math.max(1, Math.floor(longLen / 5));
-  const trunks = new T.InstancedMesh(new T.CylinderGeometry(.08, .13, .95, 7), boxMaterial("#63462d", false), count);
+  const trunks = new T.InstancedMesh(new T.CylinderGeometry(.08, .13, .95, 6), boxMaterial("#63462d", false), count);
   const canopyMat = new T.MeshStandardMaterial({ color: "#ffffff", roughness: 0.88, metalness: 0.02 });
-  const canopies = new T.InstancedMesh(new T.IcosahedronGeometry(.82, 2), canopyMat, count * 2);
-  const shrubs = new T.InstancedMesh(new T.IcosahedronGeometry(.42, 1), boxMaterial("#3c7344", false), count * 2);
+  const canopies = new T.InstancedMesh(new T.IcosahedronGeometry(.82, 1), canopyMat, count * 2);
+  const shrubs = new T.InstancedMesh(new T.IcosahedronGeometry(.42, 0), boxMaterial("#3c7344", false), count * 2);
   const transform = new T.Object3D();
   const palette = [new T.Color("#3b7345"), new T.Color("#4d8a4b"), new T.Color("#2f6339"), new T.Color("#5b9651")];
   let planted = 0;
@@ -792,8 +792,8 @@ export function courtyardGarden(court: MapObject) {
   canopies.instanceMatrix.needsUpdate = true;
   if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
   shrubs.instanceMatrix.needsUpdate = true;
-  canopies.castShadow = true;
-  shrubs.castShadow = true;
+  canopies.castShadow = false;
+  shrubs.castShadow = false;
   canopies.receiveShadow = shrubs.receiveShadow = true;
   garden.add(trunks, canopies, shrubs);
   return garden;

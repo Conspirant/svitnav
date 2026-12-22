@@ -204,25 +204,24 @@ function buildPalmFrondGeometry(): T.BufferGeometry {
 
 // Module-level shared GPU resources so editing/deleting a site object rebuilds in a few ms with zero shader recompiles.
 const sharedMatCache = new Map<string, T.MeshStandardMaterial>();
-const sharedGlassBoard = new T.MeshPhysicalMaterial({
+const sharedGlassBoard = new T.MeshStandardMaterial({
   color: "#c8e6ef",
   transparent: true,
-  opacity: 0.62,
-  roughness: 0.1,
-  metalness: 0.18,
-  clearcoat: 0.7,
+  opacity: 0.58,
+  roughness: 0.14,
+  metalness: 0.28,
 });
 sharedGlassBoard.userData["shared"] = true;
 const sharedUnitBox = new T.BoxGeometry(1, 1, 1);
-const sharedTrunkGeo = new T.CylinderGeometry(0.16, 0.3, 1, 8);
-const sharedCrownGeo = new T.IcosahedronGeometry(1, 2);
-const sharedPalmTrunkGeo = new T.CylinderGeometry(0.11, 0.22, 6.4, 8);
+const sharedTrunkGeo = new T.CylinderGeometry(0.16, 0.3, 1, 6);
+const sharedCrownGeo = new T.IcosahedronGeometry(1, 1);
+const sharedPalmTrunkGeo = new T.CylinderGeometry(0.11, 0.22, 6.4, 6);
 const sharedFrondGeo = buildPalmFrondGeometry();
-const sharedRimGeo = new T.TorusGeometry(0.23, 0.028, 10, 20);
-const sharedNetGeo = new T.CylinderGeometry(0.22, 0.12, 0.42, 10, 1, true);
-const sharedLampPoleGeo = new T.CylinderGeometry(0.055, 0.095, 4.4, 7);
-const sharedLampBulbGeo = new T.SphereGeometry(0.2, 10, 8);
-const sharedWaterTankGeo = new T.CylinderGeometry(0.85, 0.85, 1.65, 14);
+const sharedRimGeo = new T.TorusGeometry(0.23, 0.028, 8, 16);
+const sharedNetGeo = new T.CylinderGeometry(0.22, 0.12, 0.42, 8, 1, true);
+const sharedLampPoleGeo = new T.CylinderGeometry(0.055, 0.095, 4.4, 6);
+const sharedLampBulbGeo = new T.SphereGeometry(0.2, 7, 5);
+const sharedWaterTankGeo = new T.CylinderGeometry(0.85, 0.85, 1.65, 10);
 const sharedLeafMat = new T.MeshStandardMaterial({
   color: "#ffffff",
   roughness: 0.88,
@@ -342,7 +341,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
   const siteCx = (minX + maxX) / 2;
   const siteCz = (minZ + maxZ) / 2;
   // Large circular outer terrain disc fading seamlessly 360° into horizon fog (zero visible rectangular corners)
-  const horizonDisc = new T.Mesh(new T.CircleGeometry(920, 64), mat("#dfd2b6", 0.98));
+  const horizonDisc = new T.Mesh(new T.CircleGeometry(920, 32), mat("#dfd2b6", 0.98));
   horizonDisc.rotation.x = -Math.PI / 2;
   horizonDisc.position.set(siteCx, -0.18, siteCz);
   horizonDisc.receiveShadow = true;
@@ -1005,7 +1004,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     });
     tanks.instanceMatrix.needsUpdate = true;
     tanks.computeBoundingSphere();
-    tanks.castShadow = true;
+    tanks.castShadow = false;
     tanks.receiveShadow = true;
     group.add(tanks);
   }
@@ -1035,7 +1034,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     poles.instanceMatrix.needsUpdate = bulbs.instanceMatrix.needsUpdate = true;
     poles.computeBoundingSphere();
     bulbs.computeBoundingSphere();
-    poles.castShadow = true;
+    poles.castShadow = false;
     group.add(poles, bulbs);
   }
 
@@ -1148,7 +1147,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
     palmTrunks.computeBoundingSphere();
     fronds.computeBoundingSphere();
-    palmTrunks.castShadow = fronds.castShadow = true;
+    palmTrunks.castShadow = fronds.castShadow = false;
     fronds.receiveShadow = true;
     group.add(palmTrunks, fronds);
   }

@@ -101,6 +101,7 @@ type Drag =
   | { mode: "overlay-rotate"; c: [number, number]; a0: number; origRot: number };
 
 const BlockBuilder = lazy(() => import("@/components/map/BlockBuilder"));
+const CampusModel = lazy(() => import("@/components/map/CampusModel"));
 
 function transformObj(o: MapObject, nx: number, ny: number, nw: number, nh: number): MapObject {
   const points = o.points?.map(([px, py]) => [
@@ -177,6 +178,7 @@ function Editor() {
   const [outlineLocked, setOutlineLocked] = useState(true);
   const [snapping, setSnapping] = useState(true);
   const [world, setWorld] = useState(false);
+  const [showModel, setShowModel] = useState(false);
   const [walkMode, setWalkMode] = useState(false);
   const [walkArrival, setWalkArrival] = useState<string>();
   const [validation, setValidation] = useState<{ doc: MapDoc; issues: MapIssue[] }>();
@@ -1294,6 +1296,11 @@ function Editor() {
           </div>)}
         </details>
       </div>
+      {showModel && (
+        <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Loading 3D model…</div>}>
+          <CampusModel doc={doc} close={() => setShowModel(false)} />
+        </Suspense>
+      )}
       {world && floor && <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Loading 3D builder?</div>}>
         <BlockBuilder key={floor.id} floor={floor} floors={doc.floors} objects={floorObjs} allObjects={doc.objects} walkMode={walkMode} walkArrival={walkArrival}
           onWalkMode={setWalkMode} onWalkTransition={(destination) => { setWalkArrival(destination.id); setFloorId(destination.floorId); }}
@@ -1453,6 +1460,7 @@ function Editor() {
 
         {/* Lock Outline Toggle & Snap Toggle */}
         <div className="flex items-center gap-1.5">
+          <button className="btn" onClick={() => setShowModel(true)}>3D model</button>
           <button className="btn" onClick={() => setWorld(true)}>First-person builder</button>
           <button
             className={`btn ${outlineLocked ? "border-amber-500/60 bg-amber-500/10 text-amber-400" : ""}`}

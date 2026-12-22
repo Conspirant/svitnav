@@ -454,7 +454,7 @@ function buildTerrazzoTexture(aniso: number) {
 }
 
 export function createCampusTextures(renderer: T.WebGLRenderer): CampusTextureSet {
-  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const aniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
   const { stucco, stuccoBump } = buildStuccoTextures(aniso);
   const terracotta = buildTerracottaTexture(aniso);
   const { asphalt, asphaltRough } = buildAsphaltTextures(aniso);
@@ -652,13 +652,6 @@ export function applyCampusPbr(
       const map = rx === 1 && ry === 1 ? opts.map : scaledTex(opts.map, rx, ry);
       if (map !== opts.map) handles.ownedTextures.add(map);
       cloned.map = map;
-    }
-    if (opts.bumpMap) {
-      const [rx, ry] = opts.repeat ?? [1, 1];
-      const bm = rx === 1 && ry === 1 ? opts.bumpMap : scaledTex(opts.bumpMap, rx, ry);
-      if (bm !== opts.bumpMap) handles.ownedTextures.add(bm);
-      cloned.bumpMap = bm;
-      cloned.bumpScale = opts.bumpScale ?? 0.025;
     }
     if (opts.roughnessMap) {
       const [rx, ry] = opts.repeat ?? [1, 1];
