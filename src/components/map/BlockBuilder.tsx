@@ -310,7 +310,7 @@ export default function BlockBuilder(props: Props) {
       return;
     }
     const touchDevice = window.matchMedia("(pointer: coarse)").matches;
-    renderer.setPixelRatio(Math.min(devicePixelRatio, touchDevice ? 1.25 : 1.5));
+    renderer.setPixelRatio(Math.min(devicePixelRatio, touchDevice ? 1.0 : 1.25));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.type = T.PCFShadowMap;

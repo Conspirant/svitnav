@@ -187,7 +187,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     }
 
     const startQuality = qualityRef.current;
-    const dprCap = startQuality === "ultra" ? 1.75 : startQuality === "balanced" ? 1.2 : 1.0;
+    const dprCap = startQuality === "ultra" ? 1.5 : 1.0;
     const shadowSize = startQuality === "ultra" ? 2048 : 1024;
     const startMood = moodRef.current;
     const startMode = modeRef.current;
@@ -401,7 +401,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       composer = new EffectComposer(renderer, composerRt);
       composer.setPixelRatio(Math.min(devicePixelRatio, dprCap));
       composer.addPass(new RenderPass(scene, camera));
-      const bloomScale = startQuality === "ultra" ? 0.5 : 0.3;
+      const bloomScale = startQuality === "ultra" ? 0.45 : 0.25;
       bloomPass = new UnrealBloomPass(
         new T.Vector2(
           Math.max(2, Math.floor(w * bloomScale)),
@@ -521,6 +521,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       duration = 560,
     ) {
       floorTargetY = toFloorY;
+      reflectingPool?.setReflectionPaused(true);
       transition = {
         startTime: performance.now(),
         duration,
@@ -598,6 +599,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         });
         if (rawT >= 1) {
           transition = null;
+          reflectingPool?.setReflectionPaused(false);
           renderer.shadowMap.needsUpdate = true;
         } else {
           keepRunning = true;
@@ -628,17 +630,30 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       }
     }
 
-    // Adaptive non-overlapping ambient shimmer: fast on real GPUs, relaxes automatically on weak/software GPUs
+    // Adaptive non-overlapping ambient shimmer + automatic fallback to Low on slow GPUs
     let idleWaterTimer = 0;
+    let slowFrames = 0;
+    let autoDowngraded = false;
     function scheduleIdleTick(lastRenderMs = 0) {
       if (disposed) return;
       window.clearTimeout(idleWaterTimer);
+      if (lastRenderMs > 55 && !autoDowngraded && qualityRef.current !== "low") {
+        slowFrames++;
+        if (slowFrames >= 3) {
+          autoDowngraded = true;
+          setQuality("low");
+          applyQuality("low");
+          return;
+        }
+      } else if (lastRenderMs > 0 && lastRenderMs < 35) {
+        slowFrames = 0;
+      }
       const delay =
         lastRenderMs > 60
           ? Math.min(4000, Math.round(lastRenderMs * 6))
           : lastRenderMs > 20
-            ? 350
-            : 120;
+            ? 450
+            : 180;
       idleWaterTimer = window.setTimeout(() => {
         if (disposed) return;
         if (
@@ -662,6 +677,11 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
     controls.addEventListener("start", () => {
       transition = null;
+      reflectingPool?.setReflectionPaused(true);
+    });
+    controls.addEventListener("end", () => {
+      reflectingPool?.setReflectionPaused(false);
+      requestRender();
     });
     controls.addEventListener("change", requestRender);
 
@@ -673,7 +693,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       camera.updateProjectionMatrix();
       if (composer && bloomPass) {
         composer.setSize(w, h);
-        const bloomScale = qualityRef.current === "ultra" ? 0.5 : 0.3;
+        const bloomScale = qualityRef.current === "ultra" ? 0.45 : 0.25;
         bloomPass.setSize(
           Math.max(2, Math.floor(w * bloomScale)),
           Math.max(2, Math.floor(h * bloomScale)),
@@ -888,7 +908,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     }
 
     function applyQuality(next: GraphicsQuality) {
-      const cap = next === "ultra" ? 1.75 : next === "balanced" ? 1.2 : 1.0;
+      const cap = next === "ultra" ? 1.5 : 1.0;
       const pr = Math.min(devicePixelRatio, cap);
       renderer.setPixelRatio(pr);
       const sz = Math.min(next === "ultra" ? 2048 : 1024, renderer.capabilities.maxTextureSize);
@@ -903,7 +923,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         const w = Math.max(2, el.clientWidth || window.innerWidth);
         const h = Math.max(2, el.clientHeight || window.innerHeight);
         composer.setSize(w, h);
-        const bloomScale = next === "ultra" ? 0.5 : 0.3;
+        const bloomScale = next === "ultra" ? 0.45 : 0.25;
         bloomPass.setSize(
           Math.max(2, Math.floor(w * bloomScale)),
           Math.max(2, Math.floor(h * bloomScale)),
@@ -912,6 +932,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       reflectingPool?.setQuality(next);
       renderer.shadowMap.needsUpdate = true;
       requestRender();
+      if (next !== "low") scheduleIdleTick(0);
     }
 
     actions.current = {
@@ -1164,7 +1185,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
       {/* Top frosted-glass bar */}
       <div className="pointer-events-none fixed inset-x-3 top-3 flex flex-wrap items-start justify-between gap-2 sm:inset-x-5 sm:top-4">
-        <div className="pointer-events-auto rounded-2xl border border-white/15 bg-slate-950/60 px-3.5 py-2.5 shadow-xl backdrop-blur-xl">
+        <div className="pointer-events-auto rounded-2xl border border-white/15 bg-slate-950/88 px-3.5 py-2.5 shadow-xl">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-teal-300 shadow-[0_0_8px_rgba(94,234,212,0.9)]" />
             <strong className="text-sm font-semibold tracking-tight text-white">
@@ -1183,7 +1204,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
           <div
             role="group"
             aria-label="Graphics quality"
-            className="hidden items-center rounded-xl border border-white/15 bg-slate-950/60 p-1 shadow-xl backdrop-blur-xl md:flex"
+            className="hidden items-center rounded-xl border border-white/15 bg-slate-950/88 p-1 shadow-xl md:flex"
           >
             <Sparkles className="mx-1.5 h-3.5 w-3.5 text-teal-300" />
             {(
@@ -1209,7 +1230,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
           <div
             role="group"
             aria-label="Lighting mood"
-            className="flex items-center rounded-xl border border-white/15 bg-slate-950/60 p-1 shadow-xl backdrop-blur-xl"
+            className="flex items-center rounded-xl border border-white/15 bg-slate-950/88 p-1 shadow-xl"
           >
             {(
               [
@@ -1238,13 +1259,13 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
             disabled={freeMove}
             title={autoOrbit ? "Pause orbit" : "Auto-orbit"}
             onClick={() => setAutoOrbit((v) => !v)}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-slate-950/60 text-slate-100 shadow-xl backdrop-blur-xl transition hover:bg-white/15 disabled:opacity-40 aria-pressed:bg-teal-300 aria-pressed:text-slate-950"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-slate-950/88 text-slate-100 shadow-xl transition hover:bg-white/15 disabled:opacity-40 aria-pressed:bg-teal-300 aria-pressed:text-slate-950"
           >
             {autoOrbit ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
 
           <a
-            className="flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/60 px-3 text-xs font-medium text-slate-100 shadow-xl backdrop-blur-xl transition hover:bg-white/15"
+            className="flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/88 px-3 text-xs font-medium text-slate-100 shadow-xl transition hover:bg-white/15"
             href="/svit/SVIT.glb"
             download
           >
@@ -1256,7 +1277,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
             type="button"
             onClick={close}
             aria-label="Close"
-            className="flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/75 px-3 text-xs font-medium text-white shadow-xl backdrop-blur-xl transition hover:bg-slate-800"
+            className="flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/75 px-3 text-xs font-medium text-white shadow-xl transition hover:bg-slate-800"
           >
             <X className="h-4 w-4" />
             <span className="hidden sm:inline">Close</span>
@@ -1267,7 +1288,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       {/* Selected Room Inspector Card */}
       {selected && (
         <div className="pointer-events-auto fixed bottom-24 left-4 right-4 z-10 sm:left-auto sm:right-5 sm:w-72">
-          <div className="rounded-2xl border border-teal-300/30 bg-slate-950/75 p-4 shadow-2xl backdrop-blur-xl">
+          <div className="rounded-2xl border border-teal-300/30 bg-slate-950/75 p-4 shadow-2xl">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <span className="inline-block rounded-md bg-teal-300/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-teal-200">
@@ -1326,7 +1347,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
       {/* Bottom floating dock */}
       <div className="pointer-events-none fixed inset-x-2 bottom-4 flex flex-col items-center gap-2 sm:bottom-5">
-        <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-950/65 p-1.5 shadow-2xl backdrop-blur-xl">
+        <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-950/65 p-1.5 shadow-2xl">
           <button
             type="button"
             aria-pressed={freeMove}

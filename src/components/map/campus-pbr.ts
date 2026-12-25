@@ -579,7 +579,7 @@ export function createCampusTextures(renderer: T.WebGLRenderer): CampusTextureSe
 // Procedural Sky Dome + PMREM Environment Reflections
 // ---------------------------------------------------------------------------
 
-export function createSkyDome(mood: LightingMood) {
+export function createSkyDome(mood: LightingMood, includeClouds = true) {
   const preset = MOOD_PRESETS[mood];
   const mat = new T.ShaderMaterial({
     side: T.BackSide,
@@ -593,6 +593,7 @@ export function createSkyDome(mood: LightingMood) {
       uSunColor: { value: new T.Color(preset.sunColor) },
       uSunStrength: { value: mood === "night" ? 0.16 : mood === "golden" ? 1.18 : 0.78 },
       uStarStrength: { value: mood === "night" ? 0.95 : 0.0 },
+      uClouds: { value: includeClouds ? 1.0 : 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
@@ -610,6 +611,7 @@ export function createSkyDome(mood: LightingMood) {
       uniform vec3 uSunColor;
       uniform float uSunStrength;
       uniform float uStarStrength;
+      uniform float uClouds;
       varying vec3 vWorldDir;
 
       float hash(vec2 p) {
@@ -630,7 +632,7 @@ export function createSkyDome(mood: LightingMood) {
       float fbm(vec2 p) {
         float v = 0.0;
         float a = 0.5;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
           v += a * noise(p);
           p *= 2.03;
           a *= 0.5;
@@ -645,13 +647,11 @@ export function createSkyDome(mood: LightingMood) {
           ? mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.52))
           : mix(uHorizon, uGround, pow(clamp(-h, 0.0, 1.0), 0.45));
 
-        // Mie horizon scattering halo & crisp HDR sun disc (triggers subtle bloom!)
         float sunAmt = max(dot(d, normalize(uSunDir)), 0.0);
         sky += uSunColor * pow(sunAmt, 7.0) * 0.28 * uSunStrength;
         sky += uSunColor * pow(sunAmt, 240.0) * 1.85 * uSunStrength;
 
-        // Soft fBm procedural clouds in daytime & golden hour
-        if (h > 0.04 && uStarStrength < 0.2) {
+        if (uClouds > 0.5 && h > 0.04 && uStarStrength < 0.2) {
           vec2 uv = d.xz / (h + 0.26) * 1.35;
           float c = fbm(uv + vec2(1.4, -0.7));
           float wisps = smoothstep(0.50, 0.84, c) * smoothstep(0.04, 0.28, h) * 0.34;
@@ -659,8 +659,7 @@ export function createSkyDome(mood: LightingMood) {
           sky = mix(sky, cloudCol, wisps);
         }
 
-        // Crisp subtle stars at night
-        if (uStarStrength > 0.01 && h > 0.06) {
+        if (uClouds > 0.5 && uStarStrength > 0.01 && h > 0.06) {
           vec2 grid = floor(d.xz / (h + 0.25) * 130.0);
           float s = hash(grid);
           float star = smoothstep(0.9962, 1.0, s) * smoothstep(0.06, 0.3, h);
@@ -671,7 +670,7 @@ export function createSkyDome(mood: LightingMood) {
       }
     `,
   });
-  const mesh = new T.Mesh(new T.SphereGeometry(950, 32, 20), mat);
+  const mesh = new T.Mesh(new T.SphereGeometry(950, 24, 14), mat);
   mesh.name = "campus-sky-dome";
   mesh.frustumCulled = false;
   return { mesh, material: mat };
@@ -681,7 +680,7 @@ export function buildCampusEnvironment(renderer: T.WebGLRenderer, mood: Lighting
   const pmrem = new T.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
   const envScene = new T.Scene();
-  const { mesh, material } = createSkyDome(mood);
+  const { mesh, material } = createSkyDome(mood, false);
   envScene.add(mesh);
   const bounce = new T.Mesh(
     new T.PlaneGeometry(1200, 1200),
@@ -753,12 +752,14 @@ function enhanceStandardShader(
   const sss = opts.sss === true;
   const rimScale = opts.rimScale ?? 1.0;
 
-  mat.customProgramCacheKey = () => `svit-pbr-${sss ? "sss" : "arch"}-${rimScale.toFixed(2)}`;
+  // Only 2 shared programs total (sss vs arch) instead of compiling 12+ duplicate shaders!
+  mat.customProgramCacheKey = () => (sss ? "svit-pbr-sss" : "svit-pbr-arch");
   mat.onBeforeCompile = (shader) => {
     shader.uniforms["uSunDir"] = shared.uSunDir;
     shader.uniforms["uSunColor"] = shared.uSunColor;
     shader.uniforms["uRimColor"] = shared.uRimColor;
     shader.uniforms["uRimIntensity"] = shared.uRimIntensity;
+    shader.uniforms["uRimScale"] = { value: rimScale };
     shader.uniforms["uSssColor"] = shared.uSssColor;
     shader.uniforms["uSssIntensity"] = shared.uSssIntensity;
     shader.uniforms["uFogHeightFalloff"] = shared.uFogHeightFalloff;
@@ -794,6 +795,7 @@ function enhanceStandardShader(
         uniform vec3 uSunColor;
         uniform vec3 uRimColor;
         uniform float uRimIntensity;
+        uniform float uRimScale;
         uniform vec3 uSssColor;
         uniform float uSssIntensity;
         uniform float uFogHeightFalloff;
@@ -811,7 +813,7 @@ function enhanceStandardShader(
           // Schlick Fresnel Rim Lighting picking up sky/horizon atmospheric scatter
           float fresnel = pow( 1.0 - ndv, 3.2 );
           float skyUp = clamp( geometryNormal.y * 0.5 + 0.5, 0.15, 1.0 );
-          reflectedLight.indirectSpecular += uRimColor * ( fresnel * uRimIntensity * ${rimScale.toFixed(2)} * skyUp );
+          reflectedLight.indirectSpecular += uRimColor * ( fresnel * uRimIntensity * uRimScale * skyUp );
           ${
             sss
               ? /* glsl */ `

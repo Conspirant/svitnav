@@ -14,6 +14,7 @@ export interface ReflectingPoolHandle {
   update: (timeSec: number) => void;
   applyMood: (mood: LightingMood) => void;
   setQuality: (quality: GraphicsQuality) => void;
+  setReflectionPaused: (paused: boolean) => void;
   markReflectionDirty: () => void;
   setVisibleForFloor: (visible: boolean) => void;
   dispose: () => void;
@@ -291,12 +292,13 @@ export function buildReflectingPool(initialQuality: GraphicsQuality): Reflecting
     group.add(led);
   }
 
-  // Real planar reflection via Reflector — cached between camera moves to eliminate redundant full-scene passes!
+  // Real planar reflection via Reflector — cached between camera moves and paused during drags for zero stutter!
   const waterGeo = track(new T.PlaneGeometry(waterW, waterD));
+  const initRtSize = initialQuality === "ultra" ? 512 : 256;
   const reflector = new Reflector(waterGeo, {
     clipBias: 0.004,
-    textureWidth: 512,
-    textureHeight: 512,
+    textureWidth: initRtSize,
+    textureHeight: initRtSize,
     color: 0x1d7082,
     multisample: 0,
     shader: WATER_REFLECTOR_SHADER,
@@ -308,11 +310,12 @@ export function buildReflectingPool(initialQuality: GraphicsQuality): Reflecting
   const reflMat = reflector.material as T.ShaderMaterial;
   const origBeforeRender = reflector.onBeforeRender;
   let planarEnabled = initialQuality !== "low";
+  let reflectionPaused = false;
   let reflectionDirty = true;
   let lastCamHash = "";
 
   reflector.onBeforeRender = function (renderer, scene, camera, geometry, material, groupArg) {
-    if (!planarEnabled) return;
+    if (!planarEnabled || reflectionPaused) return;
     const e = camera.matrixWorld.elements;
     const camHash = `${e[12].toFixed(1)},${e[13].toFixed(1)},${e[14].toFixed(1)},${e[8].toFixed(2)},${e[9].toFixed(2)}`;
     if (!reflectionDirty && camHash === lastCamHash) return;
@@ -356,6 +359,10 @@ export function buildReflectingPool(initialQuality: GraphicsQuality): Reflecting
         rt.setSize(rtSize, rtSize);
       }
       reflectionDirty = true;
+    },
+    setReflectionPaused(paused: boolean) {
+      reflectionPaused = paused;
+      if (!paused) reflectionDirty = true;
     },
     markReflectionDirty() {
       reflectionDirty = true;
