@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import * as T from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import {
   Box,
   Crosshair,
@@ -12,6 +16,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Sparkles,
   Sun,
   Sunset,
   X,
@@ -25,11 +30,18 @@ import {
   applyCampusPbr,
   buildCampusEnvironment,
   createCampusTextures,
+  createShaderLightingUniforms,
   createSkyDome,
   MOOD_PRESETS,
+  type GraphicsQuality,
   type LightingMood,
   type LiveLightingHandles,
 } from "./campus-pbr";
+import {
+  buildContactAoOverlays,
+  buildReflectingPool,
+  buildVolumetricSunShafts,
+} from "./campus-water";
 import { CLEAR_HEIGHT, entranceFacade, frontEntrance } from "@/lib/map/entrance-facade";
 import { containsPoint } from "@/lib/map/pathfind";
 import type { MapDoc, MapObject } from "@/lib/map/types";
@@ -41,14 +53,7 @@ interface SelectedRoom {
   area: number;
 }
 
-const INSPECTABLE_TYPES = new Set([
-  "room",
-  "lab",
-  "restroom",
-  "stairs",
-  "elevator",
-  "entrance",
-]);
+const INSPECTABLE_TYPES = new Set(["room", "lab", "restroom", "stairs", "elevator", "entrance"]);
 
 function polygonArea(o: MapObject): number {
   const pts = o.points;
@@ -77,13 +82,17 @@ function buildCutawayEntranceEdge(outline: MapObject, level: number): T.Group | 
   const group = new T.Group();
   group.name = "cutaway-entrance-edge";
 
-  const frameMat = new T.MeshStandardMaterial({ color: "#253c48", roughness: 0.3, metalness: 0.65 });
+  const frameMat = new T.MeshStandardMaterial({
+    color: "#253c48",
+    roughness: 0.3,
+    metalness: 0.65,
+  });
   const glassMat = new T.MeshStandardMaterial({
     color: "#487d9e",
     transparent: true,
     opacity: 0.45,
-    roughness: 0.1,
-    metalness: 0.3,
+    roughness: 0.08,
+    metalness: 0.32,
     depthWrite: false,
   });
 
@@ -108,7 +117,10 @@ function buildCutawayEntranceEdge(outline: MapObject, level: number): T.Group | 
     pane.userData["isWindowGlass"] = true;
     ribbon.add(pane);
   }
-  const header = new T.Mesh(new T.BoxGeometry(span + 0.3, 0.24, level === 0 ? 1.4 : 0.35), frameMat);
+  const header = new T.Mesh(
+    new T.BoxGeometry(span + 0.3, 0.24, level === 0 ? 1.4 : 0.35),
+    frameMat,
+  );
   header.position.set(0, CLEAR_HEIGHT - 0.12, 0);
   ribbon.add(header);
   group.add(ribbon);
@@ -120,7 +132,8 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
   const actions = useRef({
     setViewMode: (_mode: number) => {},
     setMood: (_mood: LightingMood) => {},
-    setPreset: (_preset: "aerial" | "entrance" | "courtyard") => {},
+    setQuality: (_q: GraphicsQuality) => {},
+    setPreset: (_preset: "aerial" | "entrance" | "pool" | "courtyard") => {},
     setFreeMove: (_on: boolean) => {},
     focusRoom: (_room: SelectedRoom) => {},
     setAutoOrbit: (_on: boolean) => {},
@@ -129,20 +142,35 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
   const [mode, setMode] = useState(-1);
   const [mood, setMood] = useState<LightingMood>("day");
+  const [quality, setQuality] = useState<GraphicsQuality>("balanced");
   const [freeMove, setFreeMove] = useState(false);
   const [autoOrbit, setAutoOrbit] = useState(false);
   const [selected, setSelected] = useState<SelectedRoom | null>(null);
   const [failed, setFailed] = useState(false);
   const autoOrbitRef = useRef(false);
+  const moodRef = useRef<LightingMood>("day");
+  const modeRef = useRef(-1);
+  const qualityRef = useRef<GraphicsQuality>("balanced");
+  const freeMoveRef = useRef(false);
 
+  useEffect(() => {
+    moodRef.current = mood;
+  }, [mood]);
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+  useEffect(() => {
+    qualityRef.current = quality;
+    actions.current.setQuality(quality);
+  }, [quality]);
+  useEffect(() => {
+    freeMoveRef.current = freeMove;
+    actions.current.setFreeMove(freeMove);
+  }, [freeMove]);
   useEffect(() => {
     autoOrbitRef.current = autoOrbit;
     actions.current.setAutoOrbit(autoOrbit);
   }, [autoOrbit]);
-
-  useEffect(() => {
-    actions.current.setFreeMove(freeMove);
-  }, [freeMove]);
 
   useEffect(() => {
     const el = canvas.current!;
@@ -158,20 +186,25 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       return;
     }
 
-    // Clamp DPR to keep laptop/integrated GPUs silky-smooth at 60fps
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.25));
+    const startQuality = qualityRef.current;
+    const dprCap = startQuality === "ultra" ? 1.75 : startQuality === "balanced" ? 1.2 : 1.0;
+    const shadowSize = startQuality === "ultra" ? 2048 : 1024;
+    const startMood = moodRef.current;
+    const startMode = modeRef.current;
+    const initialPreset = MOOD_PRESETS[startMood];
+
+    renderer.setPixelRatio(Math.min(devicePixelRatio, dprCap));
     renderer.outputColorSpace = T.SRGBColorSpace;
     renderer.toneMapping = T.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = MOOD_PRESETS.day.exposure;
+    renderer.toneMappingExposure = initialPreset.exposure;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFShadowMap;
     renderer.shadowMap.autoUpdate = false;
 
     const scene = new T.Scene();
-    const initialPreset = MOOD_PRESETS.day;
     scene.fog = new T.FogExp2(initialPreset.fogColor, initialPreset.fogDensity);
 
-    const { mesh: skyDome, material: skyMat } = createSkyDome("day");
+    const { mesh: skyDome, material: skyMat } = createSkyDome(startMood);
     scene.add(skyDome);
 
     const envCache = new Map<LightingMood, T.WebGLRenderTarget>();
@@ -183,7 +216,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       }
       return rt;
     };
-    scene.environment = getEnv("day").texture;
+    scene.environment = getEnv(startMood).texture;
     scene.environmentIntensity = initialPreset.envIntensity;
 
     const camera = new T.PerspectiveCamera(40, 16 / 9, 0.5, 1600);
@@ -191,35 +224,39 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
     const controls = new OrbitControls(camera, el);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.12;
+    controls.dampingFactor = 0.11;
     controls.screenSpacePanning = false;
     controls.maxPolarAngle = Math.PI * 0.485;
     controls.minPolarAngle = 0.08;
-    controls.minDistance = 8;
+    controls.minDistance = 6;
     controls.maxDistance = 420;
     controls.zoomSpeed = 0.95;
     controls.rotateSpeed = 0.78;
     controls.panSpeed = 0.95;
-    controls.autoRotateSpeed = 0.45;
+    controls.autoRotateSpeed = 0.42;
     controls.target.set(54, 4, 52);
 
-    // Fast 1024x1024 static shadow map tightly framed around campus (0ms per frame while orbiting/flying)
+    // Soft PCF directional shadows (autoUpdate = false keeps orbiting/flying fast!)
     const sun = new T.DirectionalLight(initialPreset.sunColor, initialPreset.sunIntensity);
     sun.position.set(...initialPreset.sunPos);
     sun.target.position.set(62, 0, 48);
     sun.castShadow = true;
     Object.assign(sun.shadow.camera, {
       left: -135,
-      right: 150,
+      right: 155,
       top: 135,
       bottom: -125,
       near: 10,
       far: 480,
     });
     sun.shadow.camera.updateProjectionMatrix();
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.set(
+      Math.min(shadowSize, renderer.capabilities.maxTextureSize),
+      Math.min(shadowSize, renderer.capabilities.maxTextureSize),
+    );
+    sun.shadow.radius = startQuality === "ultra" ? 3.2 : 2.6;
     sun.shadow.normalBias = 0.05;
-    sun.shadow.bias = -0.0004;
+    sun.shadow.bias = -0.00035;
 
     const fill = new T.DirectionalLight(initialPreset.fillColor, initialPreset.fillIntensity);
     fill.position.set(-95, 78, -95);
@@ -231,12 +268,15 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     const ambient = new T.AmbientLight("#fff8ec", initialPreset.ambientIntensity);
     scene.add(sun, sun.target, fill, hemi, ambient);
 
+    // Full procedural noise PBR quartet library + shared shader uniforms (SSS, Fresnel Rim, Volumetric Height Fog)
     const textures = createCampusTextures(renderer);
+    const shaderUniforms = createShaderLightingUniforms(startMood);
     const lightingHandles: LiveLightingHandles = {
       glassMaterials: new Set(),
       lampMaterials: new Set(),
       ownedMaterials: new Set(),
       ownedTextures: new Set(),
+      shaderUniforms,
     };
 
     const sortedFloors = [...doc.floors].sort((a, b) => a.level - b.level);
@@ -261,7 +301,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
       if (outline) {
         const interior = buildStorey(floorObjs, f.level, undefined, { includeFacade: false });
-        // Detach "Campus roof" onto wrapper so exterior Building mode can hide interior rooms independently
         const roofGroup = interior.getObjectByName("Campus roof");
         if (roofGroup) {
           interior.remove(roofGroup);
@@ -304,9 +343,9 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       floorGroups.push(wrapper);
     });
 
-    // Full bowed architectural glass curtain wall + cantilevered canopy + reception lobby (shown in Building mode)
+    // Full bowed architectural glass curtain wall + cantilevered canopy + reception lobby
     const entranceFacadeGroup = mainEntrance
-      ? campusEntranceModel(mainEntrance, doc.floors, groundObjects, textures.terrazzo)
+      ? campusEntranceModel(mainEntrance, doc.floors, groundObjects, textures.terrazzo.map)
       : null;
     if (entranceFacadeGroup) {
       entranceFacadeGroup.name = "main-entrance-facade";
@@ -314,7 +353,18 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     }
 
     const grounds = buildCampusGrounds(groundObjects);
-    scene.add(grounds, ...floorGroups);
+    const hasCampusSite = groundObjects.some(
+      (o) => o.openToSky || o.type === "grounds" || o.type === "court",
+    );
+    const reflectingPool = hasCampusSite ? buildReflectingPool(startQuality) : null;
+    const contactAo = buildContactAoOverlays(groundObjects, textures.contactAo);
+    const volumetricShafts = hasCampusSite
+      ? buildVolumetricSunShafts(mainEntrance, doc.floors)
+      : null;
+
+    scene.add(grounds, contactAo, ...floorGroups);
+    if (reflectingPool) scene.add(reflectingPool.group);
+    if (volumetricShafts) scene.add(volumetricShafts.group);
 
     // Selection highlight mesh
     const highlightGroup = new T.Group();
@@ -329,20 +379,66 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     });
     const highlightEdgeMat = new T.LineBasicMaterial({ color: "#5eead4" });
 
-    // Upgrade scene materials with crisp albedo PBR textures & environment reflection
+    // Upgrade ALL scene meshes with procedural Noise + Normal + Roughness + AO + SSS + Fresnel Rim + Height Fog
     applyCampusPbr(grounds, textures, lightingHandles);
     floorGroups.forEach((g) => applyCampusPbr(g, textures, lightingHandles));
     if (entranceFacadeGroup) applyCampusPbr(entranceFacadeGroup, textures, lightingHandles);
+    if (reflectingPool) applyCampusPbr(reflectingPool.group, textures, lightingHandles);
 
-    // State
-    let currentMode = -1;
-    let isFreeMove = false;
+    // HDR Post-processing pipeline: Linear RenderPass -> Emissive UnrealBloomPass -> ACES Filmic OutputPass
+    let composer: EffectComposer | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    let outputPass: OutputPass | null = null;
+    let composerRt: T.WebGLRenderTarget | null = null;
+
+    try {
+      const w = Math.max(2, el.clientWidth || window.innerWidth);
+      const h = Math.max(2, el.clientHeight || window.innerHeight);
+      composerRt = new T.WebGLRenderTarget(w, h, {
+        type: T.HalfFloatType,
+        samples: 0,
+      });
+      composer = new EffectComposer(renderer, composerRt);
+      composer.setPixelRatio(Math.min(devicePixelRatio, dprCap));
+      composer.addPass(new RenderPass(scene, camera));
+      const bloomScale = startQuality === "ultra" ? 0.5 : 0.3;
+      bloomPass = new UnrealBloomPass(
+        new T.Vector2(
+          Math.max(2, Math.floor(w * bloomScale)),
+          Math.max(2, Math.floor(h * bloomScale)),
+        ),
+        initialPreset.bloomStrength,
+        initialPreset.bloomRadius,
+        initialPreset.bloomThreshold,
+      );
+      outputPass = new OutputPass();
+      composer.addPass(bloomPass);
+      composer.addPass(outputPass);
+    } catch {
+      composer = null;
+      bloomPass = null;
+      outputPass = null;
+      composerRt?.dispose();
+      composerRt = null;
+    }
+
+    function renderFrame() {
+      if (composer && qualityRef.current !== "low") {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
+    }
+
+    // Animation & camera state
+    let currentMode = startMode;
+    let isFreeMove = freeMoveRef.current;
     let floorTargetY = floorGroups.map((_, i) => i * rise);
     let animFrame = 0;
     let lastTime = performance.now();
+    let elapsedSec = 0;
     let disposed = false;
 
-    // Free-move camera Euler & velocity
     const euler = new T.Euler(0, 0, 0, "YXZ");
     const velocity = new T.Vector3();
     const moveDir = new T.Vector3();
@@ -367,8 +463,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     let isDirty = true;
 
     function syncInteriorVisibility() {
-      // In exterior Building + Orbit mode, hide deeply nested room partitions behind the closed roof for huge FPS boost.
-      // Automatically show interiors in Free Move, Separate floors, or single-floor cutaway views.
       const showInteriors = isFreeMove || currentMode !== -1;
       for (const wrap of interiorWraps) {
         wrap.visible = showInteriors;
@@ -484,7 +578,14 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
+      elapsedSec += dt;
       let keepRunning = false;
+
+      const exteriorVisible = currentMode === -1 || currentMode === 0;
+      if (exteriorVisible && (reflectingPool || volumetricShafts)) {
+        reflectingPool?.update(elapsedSec);
+        volumetricShafts?.update(elapsedSec);
+      }
 
       if (transition) {
         const rawT = Math.min(1, (now - transition.startTime) / transition.duration);
@@ -493,8 +594,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         controls.target.lerpVectors(transition.fromTarget, transition.toTarget, t);
         floorGroups.forEach((g, i) => {
           g.position.y =
-            transition!.fromFloorY[i] +
-            (transition!.toFloorY[i] - transition!.fromFloorY[i]) * t;
+            transition!.fromFloorY[i] + (transition!.toFloorY[i] - transition!.fromFloorY[i]) * t;
         });
         if (rawT >= 1) {
           transition = null;
@@ -519,7 +619,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       }
 
       if (isDirty) {
-        renderer.render(scene, camera);
+        renderFrame();
         isDirty = false;
       }
 
@@ -527,6 +627,38 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         animFrame = requestAnimationFrame(tick);
       }
     }
+
+    // Adaptive non-overlapping ambient shimmer: fast on real GPUs, relaxes automatically on weak/software GPUs
+    let idleWaterTimer = 0;
+    function scheduleIdleTick(lastRenderMs = 0) {
+      if (disposed) return;
+      window.clearTimeout(idleWaterTimer);
+      const delay =
+        lastRenderMs > 60
+          ? Math.min(4000, Math.round(lastRenderMs * 6))
+          : lastRenderMs > 20
+            ? 350
+            : 120;
+      idleWaterTimer = window.setTimeout(() => {
+        if (disposed) return;
+        if (
+          animFrame ||
+          qualityRef.current === "low" ||
+          (currentMode !== -1 && currentMode !== 0)
+        ) {
+          scheduleIdleTick(0);
+          return;
+        }
+        if (!reflectingPool && !volumetricShafts) return;
+        const t0 = performance.now();
+        elapsedSec += Math.min(0.45, Math.max(0.08, delay / 1000));
+        reflectingPool?.update(elapsedSec);
+        volumetricShafts?.update(elapsedSec);
+        renderFrame();
+        scheduleIdleTick(performance.now() - t0);
+      }, delay);
+    }
+    scheduleIdleTick(0);
 
     controls.addEventListener("start", () => {
       transition = null;
@@ -539,6 +671,14 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      if (composer && bloomPass) {
+        composer.setSize(w, h);
+        const bloomScale = qualityRef.current === "ultra" ? 0.5 : 0.3;
+        bloomPass.setSize(
+          Math.max(2, Math.floor(w * bloomScale)),
+          Math.max(2, Math.floor(h * bloomScale)),
+        );
+      }
       requestRender();
     }
     const observer = new ResizeObserver(resize);
@@ -553,8 +693,18 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       skyMat.uniforms["uSunDir"].value.set(...p.sunPos).normalize();
       skyMat.uniforms["uSunColor"].value.set(p.sunColor);
       skyMat.uniforms["uSunStrength"].value =
-        next === "night" ? 0.16 : next === "golden" ? 1.15 : 0.72;
-      skyMat.uniforms["uStarStrength"].value = next === "night" ? 0.92 : 0.0;
+        next === "night" ? 0.16 : next === "golden" ? 1.18 : 0.78;
+      skyMat.uniforms["uStarStrength"].value = next === "night" ? 0.95 : 0.0;
+
+      // Update shared SSS + Fresnel Rim + Volumetric Height Fog uniforms
+      shaderUniforms.uSunDir.value.set(...p.sunPos).normalize();
+      shaderUniforms.uSunColor.value.set(p.sunColor);
+      shaderUniforms.uRimColor.value.set(p.rimColor);
+      shaderUniforms.uRimIntensity.value = p.rimIntensity;
+      shaderUniforms.uSssColor.value.set(p.sssColor);
+      shaderUniforms.uSssIntensity.value = p.sssIntensity;
+      shaderUniforms.uFogHeightFalloff.value = p.fogHeightFalloff;
+      shaderUniforms.uFogBaseHeight.value = p.fogBaseHeight;
 
       if (scene.fog instanceof T.FogExp2) {
         scene.fog.color.set(p.fogColor);
@@ -573,6 +723,12 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       scene.environment = getEnv(next).texture;
       scene.environmentIntensity = p.envIntensity;
 
+      if (bloomPass) {
+        bloomPass.strength = p.bloomStrength;
+        bloomPass.threshold = p.bloomThreshold;
+        bloomPass.radius = p.bloomRadius;
+      }
+
       for (const gm of lightingHandles.glassMaterials) {
         gm.emissive.set(p.glassEmissive);
         gm.emissiveIntensity = p.glassEmissiveIntensity;
@@ -581,6 +737,9 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       for (const lm of lightingHandles.lampMaterials) {
         lm.emissiveIntensity = p.lampIntensity;
       }
+
+      reflectingPool?.applyMood(next);
+      volumetricShafts?.applyMood(next);
 
       renderer.shadowMap.needsUpdate = true;
       requestRender();
@@ -598,7 +757,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         controls.autoRotate = false;
         setAutoOrbit(false);
         euler.setFromQuaternion(camera.quaternion, "YXZ");
-        // Drop smoothly to a nice courtyard eye height if camera was way up in orbit
         if (camera.position.y > 45 && currentMode === -1) {
           const facade = mainEntrance && entranceFacade(mainEntrance, doc.floors);
           if (facade) {
@@ -610,7 +768,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
           }
         }
       } else {
-        // Place OrbitControls target naturally in front of current camera look ray
         camera.getWorldDirection(forwardVec);
         controls.target.copy(camera.position).addScaledVector(forwardVec, 38);
         if (controls.target.y < 0) controls.target.y = 2;
@@ -624,18 +781,21 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     function applyViewMode(next: number, animate = true) {
       currentMode = next;
       clearHighlight();
+      const showExt = next === -1 || next === 0;
       floorGroups.forEach((g, i) => {
         g.visible = next < 0 || next === i;
         const roof = g.getObjectByName("Campus roof");
         if (roof) roof.visible = next === -1;
       });
-      if (entranceFacadeGroup) {
-        entranceFacadeGroup.visible = next === -1;
-      }
+      if (entranceFacadeGroup) entranceFacadeGroup.visible = next === -1;
       cutawayEdges.forEach((e) => {
         e.visible = next !== -1;
       });
-      grounds.visible = next === -1 || next === 0;
+      grounds.visible = showExt;
+      contactAo.visible = showExt;
+      reflectingPool?.setVisibleForFloor(showExt);
+      reflectingPool?.markReflectionDirty();
+      if (volumetricShafts) volumetricShafts.group.visible = next === -1;
       syncInteriorVisibility();
 
       const targetFloorY = floorGroups.map((_, i) =>
@@ -653,13 +813,13 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         next === -2
           ? new T.Vector3(48, 16, 48)
           : next === -1
-            ? new T.Vector3(54, 4, 50)
+            ? new T.Vector3(56, 4, 52)
             : new T.Vector3(52, 0.5, 52);
       const pos =
         next === -2
           ? new T.Vector3(165, 98, 172)
           : next === -1
-            ? new T.Vector3(168, 96, 172)
+            ? new T.Vector3(168, 92, 170)
             : new T.Vector3(132, 138, 132);
 
       if (animate) {
@@ -675,7 +835,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       }
     }
 
-    function applyPreset(preset: "aerial" | "entrance" | "courtyard") {
+    function applyPreset(preset: "aerial" | "entrance" | "pool" | "courtyard") {
       if (isFreeMove) {
         setFreeMove(false);
         applyFreeMove(false);
@@ -685,7 +845,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         applyViewMode(-1, false);
       }
       if (preset === "aerial") {
-        startTransition(new T.Vector3(172, 108, 178), new T.Vector3(56, 3, 48), undefined, 620);
+        startTransition(new T.Vector3(172, 108, 178), new T.Vector3(56, 3, 50), undefined, 620);
       } else if (preset === "entrance") {
         const facade = mainEntrance && entranceFacade(mainEntrance, doc.floors);
         if (facade) {
@@ -700,8 +860,11 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         } else {
           startTransition(new T.Vector3(64, 8.2, 64), new T.Vector3(42, 5.6, 42), undefined, 640);
         }
+      } else if (preset === "pool") {
+        // Hero low-angle framing across the reflecting pool toward the bowed glass entrance curtain wall
+        startTransition(new T.Vector3(76, 5.2, 68), new T.Vector3(52, 3.2, 50), undefined, 640);
       } else if (preset === "courtyard") {
-        startTransition(new T.Vector3(118, 38, 104), new T.Vector3(82, 1.5, 58), undefined, 620);
+        startTransition(new T.Vector3(114, 28, 96), new T.Vector3(74, 1.5, 58), undefined, 620);
       }
     }
 
@@ -724,9 +887,37 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       );
     }
 
+    function applyQuality(next: GraphicsQuality) {
+      const cap = next === "ultra" ? 1.75 : next === "balanced" ? 1.2 : 1.0;
+      const pr = Math.min(devicePixelRatio, cap);
+      renderer.setPixelRatio(pr);
+      const sz = Math.min(next === "ultra" ? 2048 : 1024, renderer.capabilities.maxTextureSize);
+      if (sun.shadow.mapSize.x !== sz || sun.shadow.mapSize.y !== sz) {
+        sun.shadow.mapSize.set(sz, sz);
+        sun.shadow.map?.dispose();
+        sun.shadow.map = null;
+      }
+      sun.shadow.radius = next === "ultra" ? 3.2 : 2.6;
+      if (composer && bloomPass) {
+        composer.setPixelRatio(pr);
+        const w = Math.max(2, el.clientWidth || window.innerWidth);
+        const h = Math.max(2, el.clientHeight || window.innerHeight);
+        composer.setSize(w, h);
+        const bloomScale = next === "ultra" ? 0.5 : 0.3;
+        bloomPass.setSize(
+          Math.max(2, Math.floor(w * bloomScale)),
+          Math.max(2, Math.floor(h * bloomScale)),
+        );
+      }
+      reflectingPool?.setQuality(next);
+      renderer.shadowMap.needsUpdate = true;
+      requestRender();
+    }
+
     actions.current = {
       setViewMode: (m) => applyViewMode(m, true),
       setMood: applyMood,
+      setQuality: applyQuality,
       setPreset: applyPreset,
       setFreeMove: applyFreeMove,
       focusRoom,
@@ -738,14 +929,13 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       clearHighlight,
     };
 
-    applyMood("day");
-    applyViewMode(-1, false);
+    applyMood(startMood);
+    applyViewMode(startMode, false);
     if (autoOrbitRef.current) {
       controls.autoRotate = true;
       requestRender();
     }
 
-    // Free-move keyboard listeners
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isFreeMove) return;
       if (
@@ -779,7 +969,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       looking = false;
     };
 
-    // Mouse / touch drag-look in Free Move + accurate room picking in Orbit/click
     const ray = new T.Raycaster();
     let downX = 0;
     let downY = 0;
@@ -878,6 +1067,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
     return () => {
       disposed = true;
+      window.clearInterval(idleWaterTimer);
       cancelAnimationFrame(animFrame);
       observer.disconnect();
       controls.dispose();
@@ -893,6 +1083,12 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       highlightEdgeMat.dispose();
       skyDome.geometry.dispose();
       skyMat.dispose();
+      reflectingPool?.dispose();
+      volumetricShafts?.dispose();
+      bloomPass?.dispose();
+      outputPass?.dispose();
+      composer?.dispose();
+      composerRt?.dispose();
       for (const m of lightingHandles.ownedMaterials) m.dispose();
       for (const t of lightingHandles.ownedTextures) t.dispose();
       textures.dispose();
@@ -983,6 +1179,32 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         </div>
 
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          {/* Graphics quality tier switcher */}
+          <div
+            role="group"
+            aria-label="Graphics quality"
+            className="hidden items-center rounded-xl border border-white/15 bg-slate-950/60 p-1 shadow-xl backdrop-blur-xl md:flex"
+          >
+            <Sparkles className="mx-1.5 h-3.5 w-3.5 text-teal-300" />
+            {(
+              [
+                { id: "low", label: "Low" },
+                { id: "balanced", label: "Balanced" },
+                { id: "ultra", label: "Ultra" },
+              ] as const
+            ).map((q) => (
+              <button
+                key={q.id}
+                type="button"
+                aria-pressed={quality === q.id}
+                onClick={() => setQuality(q.id)}
+                className="rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-200 transition hover:bg-white/10 aria-pressed:bg-teal-300 aria-pressed:text-slate-950"
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+
           {/* Lighting mood switcher */}
           <div
             role="group"
@@ -1102,7 +1324,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         </div>
       )}
 
-      {/* Bottom floating dock: Orbit/Free Move toggle + floor modes + camera presets */}
+      {/* Bottom floating dock */}
       <div className="pointer-events-none fixed inset-x-2 bottom-4 flex flex-col items-center gap-2 sm:bottom-5">
         <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-950/65 p-1.5 shadow-2xl backdrop-blur-xl">
           <button
@@ -1151,6 +1373,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
             {(
               [
                 { id: "entrance", label: "Entrance" },
+                { id: "pool", label: "Pool" },
                 { id: "courtyard", label: "Courtyard" },
               ] as const
             ).map((preset) => (

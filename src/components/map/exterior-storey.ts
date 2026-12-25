@@ -230,7 +230,14 @@ export function exteriorStorey(
         if (width <= 0) continue;
         if (start > cursor) box((start + cursor) / 2, wallCenterY, start - cursor, STOREY_HEIGHT, wallThickness, "#e6dfd3");
         const mid = (start + gap.end) / 2;
-        if (gap.sill > 0) box(mid, gap.sill / 2, width, gap.sill, wallThickness, "#e6dfd3");
+        if (gap.sill > 0) {
+          box(mid, gap.sill / 2, width, gap.sill, wallThickness, "#e6dfd3");
+          // Lightweight instanced window glazing & mullion visible even when deep interiors are culled
+          const winH = Math.max(0.2, gap.head - gap.sill);
+          box(mid, (gap.sill + gap.head) / 2, Math.max(0.1, width - 0.06), winH - 0.04, 0.04, "#4d8296");
+          box(mid, (gap.sill + gap.head) / 2, 0.055, winH, 0.08, "#a5ab9e");
+          box(mid, gap.sill - 0.025, width + 0.16, 0.065, wallThickness + 0.09, "#c99c66", 0.02);
+        }
         if (gap.head < STOREY_HEIGHT) box(mid, (STOREY_HEIGHT + gap.head) / 2, width, STOREY_HEIGHT - gap.head, wallThickness, "#e6dfd3");
         if (gap.isGate) {
           // Real SVIT gate portal: black wrought-iron vertical barred gate + horizontal rails + concrete entry steps.

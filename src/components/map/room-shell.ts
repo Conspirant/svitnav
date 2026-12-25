@@ -795,6 +795,8 @@ export function courtyardGarden(court: MapObject) {
   canopies.castShadow = false;
   shrubs.castShadow = false;
   canopies.receiveShadow = shrubs.receiveShadow = true;
+  canopies.userData["isFoliage"] = true;
+  shrubs.userData["isFoliage"] = true;
   garden.add(trunks, canopies, shrubs);
   return garden;
 }

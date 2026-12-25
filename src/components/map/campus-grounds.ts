@@ -1098,6 +1098,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     trunks.receiveShadow = crowns.receiveShadow = true;
     trunks.userData["objectIds"] = leafyIds;
     crowns.userData["objectIds"] = leafyIds;
+    crowns.userData["isFoliage"] = true;
     group.add(trunks, crowns);
   }
 
@@ -1142,6 +1143,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     const palmIds = palmTrees.map((p) => p.id);
     palmTrunks.userData["objectIds"] = palmIds;
     fronds.userData["objectIds"] = palmIds;
+    fronds.userData["isFoliage"] = true;
     palmTrunks.instanceMatrix.needsUpdate = true;
     fronds.instanceMatrix.needsUpdate = true;
     if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
