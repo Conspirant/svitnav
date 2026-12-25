@@ -27,7 +27,7 @@ import { useViewport } from "@/components/map/viewport";
 import { bboxOf, CONNECTORS, emptyDoc, SITE_TYPES, TYPE_LABEL, uid, type Floor, type FloorOverlay, type MapDoc, type MapObject, type ObjType } from "@/lib/map/types";
 import { processOverlayImage, calculateInitialOverlayBounds, fitOverlayToBounds, calibrateOverlayScale } from "@/lib/map/overlay";
 import { sampleDoc } from "@/lib/map/sample";
-import { loadDraft, publishDoc, saveDraft } from "@/lib/map/store";
+import { isLegacySampleDoc, loadDraft, loadSvitCampusDoc, publishDoc, saveDraft } from "@/lib/map/store";
 import { importCSV, importGeoJSON } from "@/lib/map/importers";
 
 export const Route = createFileRoute("/admin/editor")({
@@ -221,8 +221,19 @@ function Editor() {
 
   useEffect(() => {
     loadDraft()
-      .then(({ id, doc }) => {
-        let d = doc ?? sampleDoc();
+      .then(async ({ id, doc }) => {
+        let d: MapDoc;
+        let loadedDefault = false;
+        if (!doc || isLegacySampleDoc(doc)) {
+          try {
+            d = await loadSvitCampusDoc();
+            loadedDefault = true;
+          } catch {
+            d = doc ?? sampleDoc();
+          }
+        } else {
+          d = doc;
+        }
         let seeded = false;
         const ground = [...d.floors].sort((a, b) => a.level - b.level)[0];
         if (d.objects.some((o) => o.type === "label" && /u\.?a\.?e\.?\s*here/i.test(o.name))) {
@@ -263,8 +274,9 @@ function Editor() {
           seeded = true;
         }
         setDraftId(id); setDocRaw(d); setFloorId(d.floors[0]?.id ?? "");
-        if (!doc || seeded) setDirty(true);
-        if (seeded) toast.success("Loaded editable SVIT campus site objects on Ground floor.");
+        if (!doc || seeded || loadedDefault) setDirty(true);
+        if (loadedDefault) toast.success("Loaded the full SVIT campus map as default.");
+        else if (seeded) toast.success("Loaded editable SVIT campus site objects on Ground floor.");
         setTimeout(() => fit(d.objects.filter((o) => o.floorId === d.floors[0]?.id)), 30);
       })
       .catch((e) => { toast.error("Could not load the map: " + e.message); const d = sampleDoc(); setDocRaw(d); setFloorId(d.floors[0].id); });
@@ -1285,6 +1297,19 @@ function Editor() {
             setFloorId(ground.id);
             toast.success(`Loaded ${site.length} editable SVIT campus site objects on ${ground.name}.`);
           }}>Load / reset SVIT campus site</button>
+          <button className="btn" onClick={async () => {
+            if (!confirm("Replace the entire editor map with the default 3-floor SVIT campus blueprint?")) return;
+            try {
+              const svit = await loadSvitCampusDoc();
+              commit(() => svit);
+              setFloorId(svit.floors[0]?.id ?? "");
+              setSelectedIds([]);
+              setTimeout(() => fit(svit.objects.filter((o) => o.floorId === svit.floors[0]?.id)), 30);
+              toast.success("Loaded the default 3-floor SVIT campus map.");
+            } catch (e) {
+              toast.error("Could not load SVIT default map: " + (e instanceof Error ? e.message : String(e)));
+            }
+          }}>Reset map to SVIT default</button>
           <button className="btn" disabled={!selected || !["room", "lab", "restroom"].includes(selected.type)} onClick={() => {
             if (!selected) return;
             const name = window.prompt("Preset name", selected.name || TYPE_LABEL[selected.type])?.trim();

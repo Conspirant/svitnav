@@ -1,7 +1,7 @@
 import { alignSvitTrace } from "./align-svit-trace";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
-import type { MapDoc } from "./types";
+import { SITE_TYPES, type MapDoc } from "./types";
 
 const LOCAL_DRAFT_KEY = "svit_map_draft";
 const LOCAL_PUBLISHED_KEY = "svit_map_published";
@@ -17,6 +17,28 @@ export function cleanCopyNames(doc: MapDoc): MapDoc {
     return { ...o, name: cleaned };
   });
   return alignSvitTrace(changed ? { ...doc, objects } : doc);
+}
+
+/** Detect only the untouched legacy 2-floor sampleDoc() starter so real user edits are never overwritten. */
+export function isLegacySampleDoc(doc: MapDoc | null | undefined): boolean {
+  if (!doc || !Array.isArray(doc.floors) || !Array.isArray(doc.objects)) return false;
+  if (doc.name !== "SVIT Campus" || doc.floors.length !== 2) return false;
+  if (doc.objects.some((o) => o.openToSky || SITE_TYPES.includes(o.type))) return false;
+  const hasStarterOutline = doc.objects.some(
+    (o) => o.type === "outline" && o.name === "Main Block" && o.points?.length === 7,
+  );
+  const hasStarterRooms =
+    doc.objects.some((o) => o.name === "Room 101") &&
+    doc.objects.some((o) => o.name === "Room 201");
+  return hasStarterOutline && hasStarterRooms && doc.objects.length <= 32;
+}
+
+/** Load the built-in 3-floor SVIT campus blueprint as the app's default map. */
+export async function loadSvitCampusDoc(): Promise<MapDoc> {
+  const result = await fetch("/svit/campus.json");
+  if (!result.ok) throw new Error("SVIT campus map unavailable");
+  const raw = (await result.json()) as MapDoc;
+  return cleanCopyNames(raw);
 }
 
 export async function loadDraft(): Promise<{ id: string | null; doc: MapDoc | null }> {

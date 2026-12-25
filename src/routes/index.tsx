@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { GridPattern, ObjectShape, sortForRender } from "@/components/map/shapes";
 import { CampusGrounds2D } from "@/components/map/CampusGrounds2D";
 import { useViewport } from "@/components/map/viewport";
-import { loadPublished } from "@/lib/map/store";
+import { isLegacySampleDoc, loadPublished, loadSvitCampusDoc } from "@/lib/map/store";
 import { buildGraph, pointsToSmoothPath, type Graph } from "@/lib/map/pathfind";
 import { buildShareUrl, buildTurnByTurnSteps, findNearestFacility, parseRouteParams } from "@/lib/map/student-nav";
 import { useRoutePreview } from "@/lib/map/use-route-preview";
@@ -172,10 +172,14 @@ function PlacePicker({ label, value, places, floors, floorName, onPick, icon, cu
 
 const StudentMapObject = memo(ObjectShape);
 const CampusModel = lazy(() => import("@/components/map/CampusModel"));
-async function loadBlueprint() {
-  const result = await fetch("/svit/campus.json");
-  if (!result.ok) throw new Error("Campus plan unavailable");
-  return { doc: await result.json() as MapDoc, at: "preview" };
+async function loadStudentMap(forceDefault: boolean): Promise<{ doc: MapDoc; at: string; isDefault: boolean }> {
+  if (!forceDefault) {
+    const published = await loadPublished();
+    if (published && !isLegacySampleDoc(published.doc)) {
+      return { ...published, isDefault: false };
+    }
+  }
+  return { doc: await loadSvitCampusDoc(), at: "default", isDefault: true };
 }
 
 const Walkthrough = lazy(() => import("@/components/map/BlockBuilder"));
@@ -184,13 +188,13 @@ function MapPage() {
   const [walkArrival, setWalkArrival] = useState<string>();
   const [tour,setTour] = useState(false);
   const [mapOnly, setMapOnly] = useState(false);
-  const preview = useLocation({ select: loc => new URLSearchParams(loc.searchStr).get("map") === "svit" });
+  const forceDefault = useLocation({ select: loc => new URLSearchParams(loc.searchStr).get("map") === "svit" });
   const [model, setModel] = useState(false);
-  const [compare, setCompare] = useState(true);
+  const [compare, setCompare] = useState(false);
   const { data, isPending: isLoading, error } = useQuery({
-    queryKey: [preview ? "svit-preview" : "published-map"],
-    queryFn: preview ? loadBlueprint : loadPublished,
-    enabled: !preview || typeof window !== "undefined",
+    queryKey: [forceDefault ? "svit-default" : "student-map"],
+    queryFn: () => loadStudentMap(forceDefault),
+    enabled: typeof window !== "undefined",
   });
   const doc = data?.doc ?? null;
   const [floorId, setFloorId] = useState("");
@@ -373,7 +377,7 @@ function MapPage() {
             {nextTransition.via.name} to {floorName(nextTransition.toFloorId)}
           </button>} floor={doc.floors.find(f=>f.id===floorId)!} floors={doc.floors} objects={floorObjs} allObjects={doc.objects} onFloor={id => { setWalkArrival(undefined); setFloorId(id); }} onExit={()=>{setWalkArrival(undefined);setTour(false);}} />
       </Suspense>}
-      <div className={preview ? "relative min-h-0 flex-1 md:absolute md:inset-y-0 md:left-[340px] md:right-[105px]" : "relative min-h-0 flex-1 md:absolute md:inset-0"}>
+      <div className="relative min-h-0 flex-1 md:absolute md:inset-0">
       <svg aria-label="Campus floor map" ref={(el) => { svgElRef.current = el; svgRef(el); }} className="absolute inset-0 h-full w-full touch-none select-none" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={(e) => endPointer(e, true)} onPointerCancel={(e) => endPointer(e, false)} onLostPointerCapture={(e) => endPointer(e, false)}>
         <GridPattern />
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
@@ -386,7 +390,7 @@ function MapPage() {
             />
           )}
           {floorObjs.map((o) => <StudentMapObject key={o.id} o={o} k={view.k} highlight={o.id === to?.id || o.id === from?.id} />)}
-          {preview && compare && doc?.floors.filter(f => f.id === floorId && f.overlay).map(f =>
+          {compare && doc?.floors.filter(f => f.id === floorId && f.overlay).map(f =>
             <image key={f.id} href={f.overlay!.url} width={f.overlay!.w} height={f.overlay!.h}
               pointerEvents="none" opacity={1} />)}
           {leg && (() => {
@@ -466,7 +470,7 @@ function MapPage() {
 
       {/* Floor switcher (Top right on desktop, horizontal floating bar on mobile top) */}
       {doc && (
-        <div className={`panel absolute inset-x-2 top-2 z-10 flex overflow-x-auto md:inset-x-auto ${preview ? "md:-right-24" : "md:right-3"} md:top-3 md:flex-col shadow-xl rounded-lg border-border`}>
+        <div className="panel absolute inset-x-2 top-2 z-10 flex overflow-x-auto md:inset-x-auto md:right-3 md:top-3 md:flex-col shadow-xl rounded-lg border-border">
           {[...doc.floors].sort((a, b) => b.level - a.level).map((f) => (
             <button
               key={f.id}
@@ -485,19 +489,19 @@ function MapPage() {
       )}
 
       {/* Floating map controls (Fit, Zoom In, Zoom Out) */}
-      <div className={`absolute right-2 bottom-2 ${preview ? "md:-right-24" : "md:right-3"} md:bottom-4 z-10 flex max-w-[95%] flex-wrap justify-end items-center gap-1.5 md:flex-col md:items-end`}>
-        {doc && preview && <>
+      <div className="absolute right-2 bottom-2 md:right-3 md:bottom-4 z-10 flex max-w-[95%] flex-wrap justify-end items-center gap-1.5 md:flex-col md:items-end">
+        {doc && doc.floors.some((f) => f.id === floorId && f.overlay) && (
           <button className="btn min-h-11 shadow-lg" aria-pressed={compare} onClick={() => setCompare(!compare)}>{compare ? "Navigation map" : "Blueprint"}</button>
-          <button className="btn min-h-11 shadow-lg" onClick={() => setModel(true)}>3D model</button>
-        </>}
-        {doc && <button className="btn min-h-11 shadow-lg" onClick={()=>setTour(true)}>{preview ? "Walk" : "3D walkthrough"}</button>}
+        )}
+        {doc && <button className="btn min-h-11 shadow-lg" onClick={() => setModel(true)}>3D model</button>}
+        {doc && <button className="btn min-h-11 shadow-lg" onClick={()=>setTour(true)}>3D walkthrough</button>}
         <button className="btn h-11 w-11 p-0 justify-center shadow-lg" onClick={() => zoomBy(1.22)} aria-label="Zoom in"><ZoomIn size={16} /></button>
         <button className="btn h-11 w-11 p-0 justify-center shadow-lg" onClick={() => zoomBy(1 / 1.22)} aria-label="Zoom out"><ZoomOut size={16} /></button>
         <button className="btn h-11 w-11 p-0 justify-center shadow-lg" onClick={() => fit(floorObjs)} aria-label="Fit map"><Maximize size={16} /></button>
       </div>
 
       </div>
-      <div className={`${preview ? "md:max-w-[320px]" : ""} z-20 flex min-h-0 shrink-0 flex-col md:pointer-events-none md:absolute md:left-4 md:top-4 md:w-[min(380px,calc(100vw-2rem))]`}>
+      <div className="z-20 flex min-h-0 shrink-0 flex-col md:pointer-events-none md:absolute md:left-4 md:top-4 md:w-[min(380px,calc(100vw-2rem))]">
         <div className="panel pointer-events-auto rounded-b-none md:rounded-b-[var(--radius)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:p-4 shadow-2xl border-x-0 border-b-0 md:border-x md:border-b max-h-[58dvh] md:max-h-[85dvh] overflow-y-auto overscroll-contain">
 
           <div className="flex flex-wrap items-center justify-between gap-2 md:mb-3">
@@ -510,9 +514,11 @@ function MapPage() {
             <div className="flex items-center gap-1">
               {doc && <button className="btn min-h-11 md:hidden" aria-expanded={!mapOnly}
                 onClick={() => setMapOnly((open) => !open)}>{mapOnly ? "Directions" : "Show map"}</button>}
-              <a className="text-xs font-semibold text-primary px-2" href={preview ? "/" : "/?map=svit"}>
-                {preview ? "Published map" : "SVIT preview"}
-              </a>
+              {(forceDefault || (data && !data.isDefault)) && (
+                <a className="text-xs font-semibold text-primary px-2" href={forceDefault ? "/" : "/?map=svit"}>
+                  {forceDefault ? "Published map" : "SVIT default"}
+                </a>
+              )}
               <Link to="/ar-tracker" className="flex items-center gap-1 text-xs font-medium text-cyan-500 hover:text-cyan-400 transition-colors min-h-11 px-2 rounded bg-cyan-500/10 hover:bg-cyan-500/20" title="Open AR Live Tracker">
                 <Camera size={13} />
                 <span>AR Tracker</span>
@@ -524,7 +530,6 @@ function MapPage() {
             </div>
           </div>
 
-          {preview && <p className="mb-2 text-xs text-muted-foreground"><span className="text-amber-500">Amber doors</span> have estimated positions.</p>}
           {isLoading && <p className="text-sm text-muted-foreground">Loading campus map…</p>}
           {error && <p className="text-sm text-destructive">Could not load the map. Please refresh.</p>}
           {!isLoading && !doc && !error && (
