@@ -19,18 +19,35 @@ export function cleanCopyNames(doc: MapDoc): MapDoc {
   return alignSvitTrace(changed ? { ...doc, objects } : doc);
 }
 
-/** Detect only the untouched legacy 2-floor sampleDoc() starter so real user edits are never overwritten. */
+/** Detect the legacy 2-floor sampleDoc() starter (even with minor edits) so the full SVIT campus replaces it. */
 export function isLegacySampleDoc(doc: MapDoc | null | undefined): boolean {
   if (!doc || !Array.isArray(doc.floors) || !Array.isArray(doc.objects)) return false;
-  if (doc.name !== "SVIT Campus" || doc.floors.length !== 2) return false;
+  if (doc.floors.length > 2) return false;
   if (doc.objects.some((o) => o.openToSky || SITE_TYPES.includes(o.type))) return false;
+  if (doc.objects.length > 80) return false;
   const hasStarterOutline = doc.objects.some(
-    (o) => o.type === "outline" && o.name === "Main Block" && o.points?.length === 7,
+    (o) =>
+      o.type === "outline" &&
+      Array.isArray(o.points) &&
+      o.points.length === 7 &&
+      Math.abs(o.w - 95) < 8 &&
+      Math.abs(o.h - 110) < 8,
   );
-  const hasStarterRooms =
-    doc.objects.some((o) => o.name === "Room 101") &&
-    doc.objects.some((o) => o.name === "Room 201");
-  return hasStarterOutline && hasStarterRooms && doc.objects.length <= 32;
+  if (!hasStarterOutline) return false;
+  const names = new Set(doc.objects.map((o) => o.name));
+  const starterHits = [
+    "Main Corridor",
+    "East Corridor",
+    "Seminar Hall",
+    "Canteen",
+    "Restrooms",
+    "Main Entrance",
+    "Room 101",
+    "Room 201",
+    "Physics Lab",
+    "Auditorium",
+  ].filter((n) => names.has(n)).length;
+  return starterHits >= 3;
 }
 
 /** Load the built-in 3-floor SVIT campus blueprint as the app's default map. */

@@ -274,9 +274,18 @@ function Editor() {
           seeded = true;
         }
         setDraftId(id); setDocRaw(d); setFloorId(d.floors[0]?.id ?? "");
-        if (!doc || seeded || loadedDefault) setDirty(true);
-        if (loadedDefault) toast.success("Loaded the full SVIT campus map as default.");
-        else if (seeded) toast.success("Loaded editable SVIT campus site objects on Ground floor.");
+        if (loadedDefault) {
+          saveDraft(id, d).then((savedId) => {
+            setDraftId(savedId);
+            setDirty(false);
+            setAutoSaveStatus("saved");
+            setLastSaved(new Date());
+          }).catch(() => setDirty(true));
+          toast.success("Loaded the full SVIT campus map as default.");
+        } else if (!doc || seeded) {
+          setDirty(true);
+          if (seeded) toast.success("Loaded editable SVIT campus site objects on Ground floor.");
+        }
         setTimeout(() => fit(d.objects.filter((o) => o.floorId === d.floors[0]?.id)), 30);
       })
       .catch((e) => { toast.error("Could not load the map: " + e.message); const d = sampleDoc(); setDocRaw(d); setFloorId(d.floors[0].id); });
