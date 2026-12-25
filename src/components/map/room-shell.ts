@@ -738,11 +738,21 @@ export function courtyardGarden(court: MapObject) {
   }
   const count = Math.max(1, Math.floor(longLen / 5));
   const trunks = new T.InstancedMesh(new T.CylinderGeometry(.08, .13, .95, 6), boxMaterial("#63462d", false), count);
-  const canopyMat = new T.MeshStandardMaterial({ color: "#ffffff", roughness: 0.88, metalness: 0.02 });
-  const canopies = new T.InstancedMesh(new T.IcosahedronGeometry(.82, 1), canopyMat, count * 2);
+  const canopyGeo = new T.IcosahedronGeometry(.82, 1);
+  const cPos = canopyGeo.attributes["position"];
+  for (let vi = 0; vi < cPos.count; vi++) {
+    const vx = cPos.getX(vi);
+    const vy = cPos.getY(vi);
+    const vz = cPos.getZ(vi);
+    const bump = 1 + Math.sin(vx * 4.1 + vy * 3.1) * 0.09 + Math.cos(vz * 3.7 - vy * 2.5) * 0.07;
+    cPos.setXYZ(vi, vx * bump, vy * bump * (vy < 0 ? 0.84 : 1), vz * bump);
+  }
+  canopyGeo.computeVertexNormals();
+  const canopyMat = new T.MeshStandardMaterial({ color: "#ffffff", roughness: 0.94, metalness: 0.0 });
+  const canopies = new T.InstancedMesh(canopyGeo, canopyMat, count * 2);
   const shrubs = new T.InstancedMesh(new T.IcosahedronGeometry(.42, 0), boxMaterial("#3c7344", false), count * 2);
   const transform = new T.Object3D();
-  const palette = [new T.Color("#3b7345"), new T.Color("#4d8a4b"), new T.Color("#2f6339"), new T.Color("#5b9651")];
+  const palette = [new T.Color("#3b6440"), new T.Color("#487349"), new T.Color("#315737"), new T.Color("#567f4d")];
   let planted = 0;
   let canopyIdx = 0;
   let shrubIdx = 0;

@@ -103,42 +103,97 @@ const WATER_REFLECTOR_SHADER = {
       float hc = waveHeight(wp, uTime);
       float hx = waveHeight(wp + vec2(e, 0.0), uTime);
       float hz = waveHeight(wp + vec2(0.0, e), uTime);
-      vec3 N = normalize(vec3((hc - hx) * 1.45, 1.0, (hc - hz) * 1.45));
+      vec3 N = normalize(vec3((hc - hx) * 0.82, 1.0, (hc - hz) * 0.82));
 
       vec3 V = normalize(cameraPosition - vWorldPos);
       vec3 L = normalize(uSunDir);
       vec3 H = normalize(L + V);
 
-      // Schlick Fresnel reflectivity: looking down shows caustics, grazing mirrors building & sky
+      // Schlick Fresnel reflectivity: calm mirror-neat reflection at grazing angles, subtle caustics below
       float ndv = clamp(dot(N, V), 0.0, 1.0);
-      float fresnel = 0.08 + 0.92 * pow(1.0 - ndv, 3.4);
+      float fresnel = 0.14 + 0.86 * pow(1.0 - ndv, 3.0);
 
       vec4 distortedUv = vReflUv;
-      distortedUv.xy += N.xz * distortedUv.w * 0.036;
+      distortedUv.xy += N.xz * distortedUv.w * 0.022;
       vec3 planarRefl = uHasPlanar > 0.5
         ? texture2DProj(tDiffuse, distortedUv).rgb
         : uSkyColor * 0.72;
 
-      float caustics = causticNet(wp + N.xz * 0.35, uTime);
-      vec3 deepWater = color * (0.48 + 0.45 * max(dot(N, L), 0.0));
-      vec3 bedWithCaustics = deepWater + mix(vec3(0.32, 0.9, 0.96), uSunColor, 0.32) * caustics * 0.58;
+      float caustics = causticNet(wp + N.xz * 0.25, uTime);
+      vec3 deepWater = color * (0.56 + 0.36 * max(dot(N, L), 0.0));
+      vec3 bedWithCaustics = deepWater + mix(vec3(0.42, 0.86, 0.92), uSunColor, 0.28) * caustics * 0.3;
 
-      vec3 col = mix(bedWithCaustics, planarRefl * mix(0.88, 1.0, fresnel), clamp(fresnel * uReflectStrength + 0.24, 0.0, 0.95));
+      vec3 col = mix(bedWithCaustics, planarRefl * mix(0.9, 1.0, fresnel), clamp(fresnel * uReflectStrength + 0.3, 0.0, 0.94));
 
       // Subtle shoreline meniscus ring
       float edgeX = min(vUv.x, 1.0 - vUv.x);
       float edgeY = min(vUv.y, 1.0 - vUv.y);
-      float foam = (1.0 - smoothstep(0.0, 0.045, min(edgeX, edgeY))) * 0.28;
+      float foam = (1.0 - smoothstep(0.0, 0.032, min(edgeX, edgeY))) * 0.18;
       col += uSkyColor * foam;
 
+      // Delicate fountain splash rings right around the two jets
+      float dA = length(wp - vec2(-4.2, 0.0));
+      float dB = length(wp - vec2(4.2, 0.0));
+      float splashA = exp(-dA * 2.2) * (0.45 + 0.35 * sin(dA * 10.0 - uTime * 5.2));
+      float splashB = exp(-dB * 2.2) * (0.45 + 0.35 * sin(dB * 10.0 - uTime * 5.2));
+      col = mix(col, vec3(0.92, 0.97, 1.0), clamp((splashA + splashB) * 0.55, 0.0, 0.55));
+
       // Crisp HDR specular sun glint (triggers soft emissive bloom)
-      float spec = pow(max(dot(N, H), 0.0), 160.0);
-      col += uSunColor * spec * 1.85;
+      float spec = pow(max(dot(N, H), 0.0), 220.0);
+      col += uSunColor * spec * 1.45;
 
       gl_FragColor = vec4(col, 1.0);
     }
   `,
 };
+
+const FOUNTAIN_SPRAY_VERTEX = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vNormalV;
+  varying vec3 vViewV;
+  void main() {
+    vUv = uv;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vNormalV = normalize(normalMatrix * normal);
+    vViewV = normalize(-mvPos.xyz);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const FOUNTAIN_SPRAY_FRAGMENT = /* glsl */ `
+  uniform float uTime;
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying vec2 vUv;
+  varying vec3 vNormalV;
+  varying vec3 vViewV;
+
+  float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
+
+  void main() {
+    float v = vUv.y;
+    float radial = vUv.x * 6.28318;
+    float streaks = noise(vec2(sin(radial) * 3.5 + cos(radial) * 3.5, v * 5.0 - uTime * 3.2));
+    float mist = noise(vec2(vUv.x * 10.0, v * 7.0 - uTime * 4.5));
+    float vFade = smoothstep(0.0, 0.16, v) * (1.0 - smoothstep(0.62, 1.0, v));
+    float rimFade = pow(abs(dot(vNormalV, vViewV)), 0.72);
+    float alpha = vFade * rimFade * (0.35 + 0.65 * (streaks * 0.6 + mist * 0.4)) * uOpacity;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(uColor, alpha);
+  }
+`;
 
 export function buildReflectingPool(initialQuality: GraphicsQuality): ReflectingPoolHandle {
   const group = new T.Group();
@@ -246,41 +301,76 @@ export function buildReflectingPool(initialQuality: GraphicsQuality): Reflecting
     group.add(m);
   }
 
+  // Sleek multi-ring animated fountain spray shader (zero hard cone edges!)
   const jetMat = trackMat(
-    new T.MeshStandardMaterial({
-      color: "#d9f4ff",
-      emissive: "#69d9ff",
-      emissiveIntensity: 0.45,
+    new T.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uColor: { value: new T.Color("#eaf8ff") },
+        uOpacity: { value: 0.72 },
+      },
+      vertexShader: FOUNTAIN_SPRAY_VERTEX,
+      fragmentShader: FOUNTAIN_SPRAY_FRAGMENT,
       transparent: true,
-      opacity: 0.65,
-      roughness: 0.15,
+      depthWrite: false,
+      side: T.DoubleSide,
     }),
   );
-  const nozzleGeo = track(new T.CylinderGeometry(0.14, 0.24, 0.36, 8));
-  const plumeGeo = track(new T.ConeGeometry(0.45, 1.35, 8, 1, true));
+  const mistMat = trackMat(
+    new T.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uColor: { value: new T.Color("#dcefff") },
+        uOpacity: { value: 0.42 },
+      },
+      vertexShader: FOUNTAIN_SPRAY_VERTEX,
+      fragmentShader: FOUNTAIN_SPRAY_FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+      side: T.DoubleSide,
+    }),
+  );
+  const nozzleGeo = track(new T.CylinderGeometry(0.11, 0.2, 0.34, 12));
+  const coreJetGeo = track(new T.CylinderGeometry(0.055, 0.11, 1.38, 12, 1, true));
+  // Smooth parabolic bell profile for cascading outer spray mist
+  const arcPts: T.Vector2[] = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = i / 10;
+    const r = 0.06 + Math.sin(t * Math.PI * 0.78) * 0.56;
+    const y = Math.sin(t * Math.PI) * 1.15;
+    arcPts.push(new T.Vector2(r, y));
+  }
+  const sprayGeo = track(new T.LatheGeometry(arcPts, 16));
   const plumeMeshes: T.Mesh[] = [];
   for (const offset of [-4.2, 4.2]) {
-    const ped = new T.Mesh(track(new T.CylinderGeometry(0.48, 0.56, 0.26, 10)), stoneMat);
-    ped.position.set(cx + offset, 0.2, cz);
+    const ped = new T.Mesh(track(new T.CylinderGeometry(0.46, 0.56, 0.24, 14)), stoneMat);
+    ped.position.set(cx + offset, 0.19, cz);
     group.add(ped);
 
     const noz = new T.Mesh(nozzleGeo, terraMat);
-    noz.position.set(cx + offset, 0.42, cz);
+    noz.position.set(cx + offset, 0.39, cz);
     group.add(noz);
 
-    const plume = new T.Mesh(plumeGeo, jetMat);
-    plume.rotation.x = Math.PI;
-    plume.position.set(cx + offset, 1.12, cz);
-    plume.userData["skipCampusPbr"] = true;
-    group.add(plume);
-    plumeMeshes.push(plume);
+    const core = new T.Mesh(coreJetGeo, jetMat);
+    core.position.set(cx + offset, 1.12, cz);
+    core.userData["skipCampusPbr"] = true;
+    core.renderOrder = 3;
+    group.add(core);
+    plumeMeshes.push(core);
+
+    const spray = new T.Mesh(sprayGeo, mistMat);
+    spray.position.set(cx + offset, 0.44, cz);
+    spray.userData["skipCampusPbr"] = true;
+    spray.renderOrder = 3;
+    group.add(spray);
+    plumeMeshes.push(spray);
   }
 
   const ledMat = trackMat(
     new T.MeshStandardMaterial({
       color: "#9ff3ff",
       emissive: "#48e5ff",
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.3,
       roughness: 0.25,
     }),
   );
@@ -332,8 +422,10 @@ export function buildReflectingPool(initialQuality: GraphicsQuality): Reflecting
     group,
     update(timeSec: number) {
       uniforms["uTime"].value = timeSec;
+      jetMat.uniforms["uTime"].value = timeSec;
+      mistMat.uniforms["uTime"].value = timeSec;
       for (let i = 0; i < plumeMeshes.length; i++) {
-        const pulse = 0.92 + Math.sin(timeSec * 4.2 + i * 1.9) * 0.1;
+        const pulse = 0.94 + Math.sin(timeSec * 3.8 + i * 1.3) * 0.06;
         plumeMeshes[i].scale.set(1, pulse, 1);
       }
     },
@@ -344,10 +436,17 @@ export function buildReflectingPool(initialQuality: GraphicsQuality): Reflecting
       uniforms["uSkyColor"].value.set(p.skyHorizon);
       uniforms["uReflectStrength"].value = mood === "night" ? 1.0 : mood === "golden" ? 0.96 : 0.9;
       (uniforms["color"].value as T.Color).set(
-        mood === "night" ? "#0d394a" : mood === "golden" ? "#1e5b6e" : "#1c7285",
+        mood === "night" ? "#0d394a" : mood === "golden" ? "#1e5b6e" : "#1b6a7c",
       );
-      ledMat.emissiveIntensity = mood === "night" ? 2.8 : mood === "golden" ? 1.35 : 0.25;
-      jetMat.emissiveIntensity = mood === "night" ? 1.6 : mood === "golden" ? 0.75 : 0.35;
+      ledMat.emissiveIntensity = mood === "night" ? 2.6 : mood === "golden" ? 1.2 : 0.2;
+      jetMat.uniforms["uColor"].value.set(
+        mood === "night" ? "#9ee8ff" : mood === "golden" ? "#ffe9ce" : "#eef9ff",
+      );
+      jetMat.uniforms["uOpacity"].value = mood === "night" ? 0.65 : 0.72;
+      mistMat.uniforms["uColor"].value.set(
+        mood === "night" ? "#77d4f5" : mood === "golden" ? "#ffdfc0" : "#e2f3ff",
+      );
+      mistMat.uniforms["uOpacity"].value = mood === "night" ? 0.36 : 0.42;
       reflectionDirty = true;
     },
     setQuality(quality: GraphicsQuality) {

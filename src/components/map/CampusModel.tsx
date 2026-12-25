@@ -794,7 +794,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         controls.update();
       }
       syncInteriorVisibility();
-      renderer.shadowMap.needsUpdate = true;
+      if (currentMode !== -1) renderer.shadowMap.needsUpdate = true;
       requestRender();
     }
 
@@ -1088,7 +1088,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
     return () => {
       disposed = true;
-      window.clearInterval(idleWaterTimer);
+      window.clearTimeout(idleWaterTimer);
       cancelAnimationFrame(animFrame);
       observer.disconnect();
       controls.dispose();

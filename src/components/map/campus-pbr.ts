@@ -79,18 +79,18 @@ export const MOOD_PRESETS: Record<LightingMood, MoodPreset> = {
     hemiIntensity: 1.0,
     ambientIntensity: 0.14,
     rimColor: "#c9e8ff",
-    rimIntensity: 0.34,
-    sssColor: "#9ee86a",
-    sssIntensity: 0.72,
+    rimIntensity: 0.16,
+    sssColor: "#8ed45e",
+    sssIntensity: 0.36,
     exposure: 0.98,
-    envIntensity: 0.78,
+    envIntensity: 0.7,
     glassEmissive: "#000000",
     glassEmissiveIntensity: 0,
     lampIntensity: 0.25,
-    bloomStrength: 0.14,
-    bloomThreshold: 1.15,
-    bloomRadius: 0.38,
-    shaftOpacity: 0.055,
+    bloomStrength: 0.12,
+    bloomThreshold: 1.2,
+    bloomRadius: 0.35,
+    shaftOpacity: 0.045,
   },
   golden: {
     id: "golden",
@@ -103,27 +103,27 @@ export const MOOD_PRESETS: Record<LightingMood, MoodPreset> = {
     fogHeightFalloff: 0.032,
     fogBaseHeight: 2.5,
     sunColor: "#ffb86e",
-    sunIntensity: 3.55,
+    sunIntensity: 3.45,
     sunPos: [210, 52, 92],
     fillColor: "#7e9cd1",
-    fillIntensity: 0.72,
+    fillIntensity: 0.76,
     hemiSky: "#ffcaa0",
     hemiGround: "#6b4f3c",
-    hemiIntensity: 0.82,
-    ambientIntensity: 0.12,
+    hemiIntensity: 0.84,
+    ambientIntensity: 0.14,
     rimColor: "#ffc98c",
-    rimIntensity: 0.62,
-    sssColor: "#ffd25a",
-    sssIntensity: 1.25,
-    exposure: 1.02,
-    envIntensity: 0.72,
+    rimIntensity: 0.34,
+    sssColor: "#f2c65e",
+    sssIntensity: 0.68,
+    exposure: 1.0,
+    envIntensity: 0.68,
     glassEmissive: "#ffba6e",
     glassEmissiveIntensity: 0.45,
     lampIntensity: 2.6,
-    bloomStrength: 0.28,
-    bloomThreshold: 0.92,
-    bloomRadius: 0.52,
-    shaftOpacity: 0.115,
+    bloomStrength: 0.24,
+    bloomThreshold: 0.96,
+    bloomRadius: 0.48,
+    shaftOpacity: 0.095,
   },
   night: {
     id: "night",
@@ -145,18 +145,18 @@ export const MOOD_PRESETS: Record<LightingMood, MoodPreset> = {
     hemiIntensity: 0.56,
     ambientIntensity: 0.16,
     rimColor: "#6fa6f2",
-    rimIntensity: 0.48,
+    rimIntensity: 0.26,
     sssColor: "#3d6b66",
-    sssIntensity: 0.22,
+    sssIntensity: 0.16,
     exposure: 1.06,
     envIntensity: 0.42,
     glassEmissive: "#ffc977",
     glassEmissiveIntensity: 0.95,
     lampIntensity: 4.4,
-    bloomStrength: 0.38,
-    bloomThreshold: 0.82,
-    bloomRadius: 0.56,
-    shaftOpacity: 0.028,
+    bloomStrength: 0.34,
+    bloomThreshold: 0.86,
+    bloomRadius: 0.52,
+    shaftOpacity: 0.025,
   },
 };
 
@@ -210,27 +210,6 @@ function periodicFbm(
   return sum / norm;
 }
 
-function periodicWorley(u: number, v: number, cells: number, seed: number): number {
-  const x = u * cells;
-  const y = v * cells;
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  let minD = 9;
-  for (let oy = -1; oy <= 1; oy++) {
-    for (let ox = -1; ox <= 1; ox++) {
-      const cx = ix + ox;
-      const cy = iy + oy;
-      const px = cx + hash2Periodic(cx, cy, cells, seed);
-      const py = cy + hash2Periodic(cx, cy, cells, seed + 53);
-      const dx = x - px;
-      const dy = y - py;
-      const d = dx * dx + dy * dy;
-      if (d < minD) minD = d;
-    }
-  }
-  return Math.min(1, Math.sqrt(minD));
-}
-
 function makeCanvas(size: number): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
@@ -247,6 +226,9 @@ function configureTex(
   tex.wrapS = tex.wrapT = T.RepeatWrapping;
   tex.anisotropy = anisotropy;
   tex.colorSpace = srgb ? T.SRGBColorSpace : T.NoColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = T.LinearMipmapLinearFilter;
+  tex.magFilter = T.LinearFilter;
   if (isAo) tex.channel = 0;
   tex.userData["shared"] = true;
   tex.needsUpdate = true;
@@ -255,6 +237,13 @@ function configureTex(
 
 function clampByte(n: number): number {
   return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function smoothBevel(distFromEdge: number, bevelWidth: number): number {
+  if (distFromEdge >= bevelWidth) return 1.0;
+  if (distFromEdge <= 0) return 0.0;
+  const t = distFromEdge / bevelWidth;
+  return t * t * (3 - 2 * t);
 }
 
 /** Builds a full PBR texture quartet (Albedo, Tangent-space Normal, Roughness, AO) from a procedural field generator. */
@@ -358,14 +347,83 @@ function synthesizePbrMaps(
   };
 }
 
+/** Synthesizes crisp architectural terrazzo tiles with hairline grout seams & delicate organic mineral flecks. */
+function buildTerrazzoMaps(size: number, anisotropy: number): CampusMaterialMaps {
+  const base = synthesizePbrMaps(size, anisotropy, 0.35, (u, v) => {
+    const tiles = 2;
+    const gx = (u * tiles) % 1;
+    const gy = (v * tiles) % 1;
+    const edge = Math.min(gx, 1 - gx, gy, 1 - gy);
+    const bevel = smoothBevel(edge - 0.008, 0.014);
+    const drift = periodicFbm(u, v, 2, 2, 1511) - 0.5;
+    const fine =
+      (hash2Periodic(Math.floor(u * size), Math.floor(v * size), size, 1607) - 0.5) * 0.04;
+    const tone = 212 + (248 + drift * 6 + fine * 16 - 212) * bevel;
+    return {
+      r: tone,
+      g: tone - 1,
+      b: tone - 3,
+      height: 0.25 + bevel * 0.72 + fine,
+      rough: 0.86 - bevel * 0.36 + drift * 0.04,
+      ao: 0.85 + bevel * 0.15,
+    };
+  });
+
+  // Overlay subtle, delicate rounded quartz/marble flecks via Canvas2D (wrapped cleanly across edges)
+  const aCtx = (base.map.image as HTMLCanvasElement).getContext("2d")!;
+  const rCtx = (base.roughnessMap.image as HTMLCanvasElement).getContext("2d")!;
+  const fleckColors = [
+    "rgba(182, 188, 186, 0.42)",
+    "rgba(198, 194, 186, 0.40)",
+    "rgba(164, 172, 170, 0.34)",
+    "rgba(255, 255, 252, 0.48)",
+    "rgba(212, 204, 192, 0.36)",
+  ];
+  let seed = 4219;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 360; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    // Skip right on grout line
+    const tx = ((cx / size) * 2) % 1;
+    const ty = ((cy / size) * 2) % 1;
+    if (Math.min(tx, 1 - tx, ty, 1 - ty) < 0.024) continue;
+    const rx = 0.7 + rand() * 1.45;
+    const ry = 0.6 + rand() * 1.15;
+    const rot = rand() * Math.PI;
+    const color = fleckColors[Math.floor(rand() * fleckColors.length)];
+    aCtx.fillStyle = color;
+    // Very slight sheen difference for natural satin marble chips (never harsh blisters!)
+    rCtx.fillStyle = rand() > 0.45 ? "rgba(116, 116, 116, 0.25)" : "rgba(142, 142, 142, 0.22)";
+    for (const ox of [-size, 0, size]) {
+      if (cx + ox < -4 || cx + ox > size + 4) continue;
+      for (const oy of [-size, 0, size]) {
+        if (cy + oy < -4 || cy + oy > size + 4) continue;
+        aCtx.beginPath();
+        aCtx.ellipse(cx + ox, cy + oy, rx, ry, rot, 0, Math.PI * 2);
+        aCtx.fill();
+        rCtx.beginPath();
+        rCtx.ellipse(cx + ox, cy + oy, rx, ry, rot, 0, Math.PI * 2);
+        rCtx.fill();
+      }
+    }
+  }
+  base.map.needsUpdate = true;
+  base.roughnessMap.needsUpdate = true;
+  return base;
+}
+
 function buildContactAoTexture(): T.CanvasTexture {
   const size = 128;
   const canvas = makeCanvas(size);
   const ctx = canvas.getContext("2d")!;
   const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
-  grad.addColorStop(0.0, "rgba(12, 18, 22, 0.52)");
-  grad.addColorStop(0.45, "rgba(12, 18, 22, 0.28)");
-  grad.addColorStop(0.8, "rgba(12, 18, 22, 0.08)");
+  grad.addColorStop(0.0, "rgba(12, 18, 22, 0.46)");
+  grad.addColorStop(0.45, "rgba(12, 18, 22, 0.24)");
+  grad.addColorStop(0.8, "rgba(12, 18, 22, 0.06)");
   grad.addColorStop(1.0, "rgba(12, 18, 22, 0.0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -377,178 +435,169 @@ function buildContactAoTexture(): T.CanvasTexture {
 }
 
 export function createCampusTextures(renderer: T.WebGLRenderer): CampusTextureSet {
-  const aniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-  const sz = 128;
-  const gsz = 64;
+  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const sz = 256;
+  const msz = 128;
 
-  // 1. Architectural stucco plaster (neutral white-cream tint multiplied by material.color)
-  const stucco = synthesizePbrMaps(gsz, aniso, 1.25, (u, v) => {
-    const macro = periodicFbm(u, v, 4, 3, 11);
-    const fine = periodicFbm(u, v, 8, 2, 47);
-    const h = macro * 0.65 + fine * 0.35;
-    const tone = 236 + (h - 0.5) * 34;
+  // 1. Smooth refined architectural lime stucco plaster (neutral warm white, zero muddy blotches)
+  const stucco = synthesizePbrMaps(msz, aniso, 0.24, (u, v) => {
+    const macro = periodicFbm(u, v, 2, 2, 11) - 0.5;
+    const fine = (hash2Periodic(Math.floor(u * msz), Math.floor(v * msz), msz, 47) - 0.5) * 0.22;
+    const h = 0.5 + macro * 0.22 + fine * 0.14;
+    const tone = 249 + macro * 7 + fine * 4;
     return {
       r: tone,
-      g: tone - 2,
-      b: tone - 6,
+      g: tone - 1,
+      b: tone - 2,
       height: h,
-      rough: 0.78 + (1 - h) * 0.18,
-      ao: 0.88 + h * 0.12,
+      rough: 0.88 - macro * 0.05 + fine * 0.03,
+      ao: 0.96 + macro * 0.04,
     };
   });
 
-  // 2. Coursed terracotta / sandstone masonry trim
-  const terracotta = synthesizePbrMaps(sz, aniso, 2.2, (u, v) => {
+  // 2. Crisp coursed architectural sandstone / terracotta masonry trim
+  const terracotta = synthesizePbrMaps(sz, aniso, 0.62, (u, v) => {
     const rows = 4;
     const cols = 2;
     const ry = v * rows;
     const rowIdx = Math.floor(ry);
-    const rx = (u + (rowIdx % 2) * 0.25) * cols;
-    const fx = rx - Math.floor(rx);
+    const rx = (u + (rowIdx % 2) * 0.5) * cols;
+    const colIdx = Math.floor(rx);
+    const fx = rx - colIdx;
     const fy = ry - rowIdx;
-    const mortar = fx < 0.045 || fx > 0.955 || fy < 0.07 || fy > 0.93 ? 1 : 0;
-    const grain = periodicFbm(u, v, 8, 2, 131);
-    const blockVar = hash2Periodic(Math.floor(rx), rowIdx, rows, 211) * 0.12 - 0.06;
-    const h = mortar ? 0.12 : 0.62 + grain * 0.32 + blockVar;
-    const tone = mortar ? 186 : 232 + (grain - 0.5) * 34 + blockVar * 120;
+    const bevelX = smoothBevel(Math.min(fx, 1 - fx) - 0.012, 0.022);
+    const bevelY = smoothBevel(Math.min(fy, 1 - fy) - 0.02, 0.035);
+    const bevel = Math.min(bevelX, bevelY);
+    const grain = periodicFbm(u, v, 4, 2, 131) - 0.5;
+    const blockVar = (hash2Periodic(colIdx, rowIdx, rows, 211) - 0.5) * 10;
+    const tone = 204 + (244 + blockVar + grain * 8 - 204) * bevel;
     return {
       r: tone,
-      g: tone - (mortar ? 8 : 5),
-      b: tone - (mortar ? 16 : 11),
-      height: h,
-      rough: mortar ? 0.96 : 0.68 + (1 - grain) * 0.2,
-      ao: mortar ? 0.62 : 0.88 + grain * 0.12,
+      g: tone - (1 - bevel) * 6,
+      b: tone - (1 - bevel) * 10,
+      height: 0.22 + bevel * 0.72 + grain * 0.05,
+      rough: 0.93 - bevel * 0.16 - grain * 0.04,
+      ao: 0.82 + bevel * 0.18,
     };
   });
 
-  // 3. Weathered asphalt road with mineral aggregate & subtle tire sheen
-  const asphalt = synthesizePbrMaps(gsz, aniso, 1.9, (u, v) => {
-    const agg = periodicFbm(u, v, 8, 2, 307);
-    const patch = periodicFbm(u, v, 3, 2, 419);
-    const grit = periodicWorley(u, v, 10, 521);
-    const h = agg * 0.5 + grit * 0.35 + patch * 0.15;
-    const track = Math.pow(Math.sin(u * Math.PI * 2), 2) * 0.18;
-    const lum = 195 + (h - 0.5) * 70 - track * 28;
+  // 3. Smooth refined asphalt road with fine uniform mineral micro-aggregate (zero zebra smears!)
+  const asphalt = synthesizePbrMaps(sz, aniso, 0.36, (u, v) => {
+    const ix = Math.floor(u * sz);
+    const iy = Math.floor(v * sz);
+    const speckle = hash2Periodic(ix, iy, sz, 307) - 0.5;
+    const fine = hash2Periodic(ix >> 1, iy >> 1, sz >> 1, 419) - 0.5;
+    const macro = periodicFbm(u, v, 2, 2, 521) - 0.5;
+    const lum = 236 + macro * 9 + fine * 10 + speckle * 14;
     return {
       r: lum,
-      g: lum + 2,
-      b: lum + 6,
-      height: h,
-      rough: Math.max(0.45, Math.min(0.98, 0.88 - track * 0.9 + (agg - 0.5) * 0.24)),
-      ao: 0.78 + h * 0.22,
+      g: lum + 1,
+      b: lum + 3,
+      height: 0.5 + speckle * 0.22 + fine * 0.12 + macro * 0.08,
+      rough: Math.max(0.74, Math.min(0.92, 0.83 - macro * 0.06 + speckle * 0.06)),
+      ao: 0.93 + macro * 0.04 + fine * 0.03,
     };
   });
 
-  // 4. Striped campus lawn grass
-  const grass = synthesizePbrMaps(gsz, aniso, 1.65, (u, v) => {
-    const blade = periodicFbm(u, v, 12, 2, 613);
-    const clump = periodicFbm(u, v, 4, 2, 719);
-    const stripe = Math.floor(v * 4) % 2 === 0 ? 12 : -10;
-    const h = blade * 0.65 + clump * 0.35;
+  // 4. Manicured lush campus lawn grass (soft mowing bands + fine velvety turf nap, zero moiré!)
+  const grass = synthesizePbrMaps(sz, aniso, 0.32, (u, v) => {
+    const ix = Math.floor(u * sz);
+    const iy = Math.floor(v * sz);
+    const blade = hash2Periodic(ix, iy, sz, 613) - 0.5;
+    const tuft = periodicFbm(u, v, 8, 2, 719) - 0.5;
+    const macro = periodicFbm(u, v, 2, 2, 761) - 0.5;
+    // Ultra-soft sinusoidal mowing stripe (smooth transition, zero harsh blocky edges!)
+    const mow = Math.sin(u * Math.PI * 2) * 0.5;
+    const lum = 240 + mow * 8 + macro * 8 + tuft * 7 + blade * 8;
     return {
-      r: 222 + (h - 0.5) * 44 + stripe * 0.6,
-      g: 232 + (h - 0.5) * 42 + stripe,
-      b: 205 + (h - 0.5) * 34 + stripe * 0.4,
-      height: h,
-      rough: 0.86 + (1 - blade) * 0.14,
-      ao: 0.76 + h * 0.24,
+      r: lum - 3,
+      g: lum + 4,
+      b: lum - 5,
+      height: 0.5 + tuft * 0.22 + blade * 0.18,
+      rough: Math.max(0.86, Math.min(0.97, 0.92 + blade * 0.05)),
+      ao: 0.92 + tuft * 0.08,
     };
   });
 
-  // 5. Compacted sandy playground / laterite earth
-  const playground = synthesizePbrMaps(gsz, aniso, 1.4, (u, v) => {
-    const dune = periodicFbm(u, v, 4, 3, 829);
-    const pebble = periodicWorley(u, v, 8, 907);
-    const h = dune * 0.72 + pebble * 0.28;
-    const tone = 232 + (h - 0.5) * 38;
-    return {
-      r: tone,
-      g: tone - 6,
-      b: tone - 18,
-      height: h,
-      rough: 0.88 + (1 - dune) * 0.11,
-      ao: 0.82 + h * 0.18,
-    };
-  });
-
-  // 6. Interlocking concrete pavers
-  const paver = synthesizePbrMaps(sz, aniso, 2.3, (u, v) => {
-    const rows = 8;
-    const cols = 4;
-    const ry = v * rows;
-    const rIdx = Math.floor(ry);
-    const rx = (u + (rIdx % 2) * 0.125) * cols;
-    const fx = rx - Math.floor(rx);
-    const fy = ry - rIdx;
-    const joint = fx < 0.04 || fx > 0.96 || fy < 0.06 || fy > 0.94 ? 1 : 0;
-    const grain = periodicFbm(u, v, 8, 2, 1013);
-    const blockTint = hash2Periodic(Math.floor(rx), rIdx, rows, 1109) * 18 - 9;
-    const h = joint ? 0.1 : 0.65 + grain * 0.28;
-    const tone = joint ? 168 : 234 + blockTint + (grain - 0.5) * 18;
-    return {
-      r: tone,
-      g: tone - 3,
-      b: tone - 7,
-      height: h,
-      rough: joint ? 0.97 : 0.72 + (1 - grain) * 0.2,
-      ao: joint ? 0.58 : 0.9 + grain * 0.1,
-    };
-  });
-
-  // 7. Rooftop concrete waterproofing terrace tiles
-  const roof = synthesizePbrMaps(sz, aniso, 1.9, (u, v) => {
-    const grid = 4;
-    const gx = (u * grid) % 1;
-    const gy = (v * grid) % 1;
-    const seam = gx < 0.03 || gx > 0.97 || gy < 0.03 || gy > 0.97 ? 1 : 0;
-    const weather = periodicFbm(u, v, 4, 4, 1217);
-    const h = seam ? 0.18 : 0.6 + weather * 0.34;
-    const tone = seam ? 185 : 236 + (weather - 0.5) * 32;
-    return {
-      r: tone,
-      g: tone - 4,
-      b: tone - 10,
-      height: h,
-      rough: seam ? 0.96 : 0.74 + (1 - weather) * 0.22,
-      ao: seam ? 0.64 : 0.88 + weather * 0.12,
-    };
-  });
-
-  // 8. Acrylic sports court surface
-  const court = synthesizePbrMaps(sz, aniso, 1.1, (u, v) => {
-    const grain = periodicFbm(u, v, 16, 3, 1327);
-    const h = 0.5 + (grain - 0.5) * 0.5;
-    const tone = 238 + (grain - 0.5) * 24;
-    return {
-      r: tone,
-      g: tone,
-      b: tone + 2,
-      height: h,
-      rough: 0.44 + (1 - grain) * 0.26,
-      ao: 0.9 + grain * 0.1,
-    };
-  });
-
-  // 9. Institutional terrazzo interior flooring
-  const terrazzo = synthesizePbrMaps(sz, aniso, 1.0, (u, v) => {
-    const tiles = 2;
-    const gx = (u * tiles) % 1;
-    const gy = (v * tiles) % 1;
-    const joint = gx < 0.025 || gx > 0.975 || gy < 0.025 || gy > 0.975 ? 1 : 0;
-    const chip = periodicWorley(u, v, 16, 1451);
-    const base = periodicFbm(u, v, 4, 3, 1511);
-    const sparkle = chip < 0.24 ? -28 : 6;
-    const h = joint ? 0.15 : 0.65 + base * 0.2;
-    const tone = joint ? 182 : 240 + sparkle + (base - 0.5) * 14;
+  // 5. Smooth compacted sandy playground & seamless horizon earth
+  const playground = synthesizePbrMaps(msz, aniso, 0.2, (u, v) => {
+    const macro = periodicFbm(u, v, 2, 2, 829) - 0.5;
+    const fine = (hash2Periodic(Math.floor(u * msz), Math.floor(v * msz), msz, 907) - 0.5) * 0.25;
+    const tone = 246 + macro * 7 + fine * 5;
     return {
       r: tone,
       g: tone - 2,
-      b: tone - 5,
-      height: h,
-      rough: joint ? 0.92 : chip < 0.24 ? 0.22 : 0.42 + (1 - base) * 0.18,
-      ao: joint ? 0.68 : 0.92 + base * 0.08,
+      b: tone - 6,
+      height: 0.5 + macro * 0.18 + fine * 0.12,
+      rough: 0.92 + macro * 0.04,
+      ao: 0.94 + macro * 0.06,
     };
   });
+
+  // 6. Clean modern architectural concrete pavers (4x4 chamfered running-bond slabs)
+  const paver = synthesizePbrMaps(sz, aniso, 0.65, (u, v) => {
+    const rows = 4;
+    const cols = 4;
+    const ry = v * rows;
+    const rIdx = Math.floor(ry);
+    const rx = (u + (rIdx % 2) * 0.5) * cols;
+    const cIdx = Math.floor(rx);
+    const fx = rx - cIdx;
+    const fy = ry - rIdx;
+    const bevel = smoothBevel(Math.min(fx, 1 - fx, fy, 1 - fy) - 0.012, 0.03);
+    const grain = (hash2Periodic(Math.floor(u * sz), Math.floor(v * sz), sz, 1013) - 0.5) * 0.14;
+    const blockTint = (hash2Periodic(cIdx, rIdx, rows, 1109) - 0.5) * 8;
+    const tone = 206 + (246 + blockTint + grain * 18 - 206) * bevel;
+    return {
+      r: tone,
+      g: tone - 1,
+      b: tone - 3,
+      height: 0.2 + bevel * 0.76 + grain * 0.04,
+      rough: 0.94 - bevel * 0.14 + grain * 0.06,
+      ao: 0.84 + bevel * 0.16,
+    };
+  });
+
+  // 7. Neat rooftop concrete waterproofing terrace slabs (4x4 grid, hairline expansion joints)
+  const roof = synthesizePbrMaps(sz, aniso, 0.48, (u, v) => {
+    const grid = 4;
+    const rx = u * grid;
+    const ry = v * grid;
+    const cx = Math.floor(rx);
+    const cy = Math.floor(ry);
+    const fx = rx - cx;
+    const fy = ry - cy;
+    const bevel = smoothBevel(Math.min(fx, 1 - fx, fy, 1 - fy) - 0.008, 0.022);
+    const macro = periodicFbm(u, v, 2, 2, 1217) - 0.5;
+    const slabVar = (hash2Periodic(cx, cy, grid, 1277) - 0.5) * 6;
+    const tone = 212 + (246 + slabVar + macro * 9 - 212) * bevel;
+    return {
+      r: tone,
+      g: tone - 1,
+      b: tone - 3,
+      height: 0.24 + bevel * 0.72 + macro * 0.05,
+      rough: 0.94 - bevel * 0.12 - macro * 0.05,
+      ao: 0.86 + bevel * 0.14,
+    };
+  });
+
+  // 8. Smooth matte-satin acrylic sports court surface
+  const court = synthesizePbrMaps(msz, aniso, 0.24, (u, v) => {
+    const fine = (hash2Periodic(Math.floor(u * msz), Math.floor(v * msz), msz, 1327) - 0.5) * 0.16;
+    const macro = periodicFbm(u, v, 2, 2, 1381) - 0.5;
+    const tone = 247 + macro * 5 + fine * 8;
+    return {
+      r: tone,
+      g: tone,
+      b: tone + 1,
+      height: 0.5 + fine * 0.14 + macro * 0.08,
+      rough: 0.63 + fine * 0.06 - macro * 0.04,
+      ao: 0.96 + macro * 0.04,
+    };
+  });
+
+  // 9. Crisp polished institutional terrazzo flooring (clean hairline grout + delicate mineral flecks)
+  const terrazzo = buildTerrazzoMaps(sz, aniso);
 
   const contactAo = buildContactAoTexture();
   const sets = [stucco, terracotta, asphalt, grass, playground, paver, roof, court, terrazzo];
@@ -741,19 +790,30 @@ export function createShaderLightingUniforms(mood: LightingMood): ShaderLighting
 }
 
 /**
- * Injects Fresnel Rim Light + Height-aware Volumetric Fog (+ optional foliage Subsurface Scattering)
- * into MeshStandardMaterial while preserving full Three.js PBR, InstancedMesh, shadows, and AO.
+ * Injects world-space meter-scale box-projected UVs (zero stretching on any geometry or InstancedMesh),
+ * Fresnel Rim Light, Height-aware Volumetric Fog, and optional foliage Subsurface Scattering
+ * into MeshStandardMaterial while preserving Three.js PBR, shadows, and AO.
  */
 function enhanceStandardShader(
   mat: T.MeshStandardMaterial,
   shared: ShaderLightingUniforms,
-  opts: { sss?: boolean; rimScale?: number },
+  opts: { worldUv?: boolean; uvScale?: [number, number]; sss?: boolean; rimScale?: number },
 ) {
+  const worldUv = opts.worldUv === true;
   const sss = opts.sss === true;
   const rimScale = opts.rimScale ?? 1.0;
+  const [ux, uy] = opts.uvScale ?? [0.25, 0.25];
 
-  // Only 2 shared programs total (sss vs arch) instead of compiling 12+ duplicate shaders!
-  mat.customProgramCacheKey = () => (sss ? "svit-pbr-sss" : "svit-pbr-arch");
+  // Only 4 shared programs total across the entire campus scene!
+  const key = worldUv
+    ? sss
+      ? "svit-pbr-wuv-sss"
+      : "svit-pbr-wuv"
+    : sss
+      ? "svit-pbr-sss"
+      : "svit-pbr-arch";
+  mat.customProgramCacheKey = () => key;
+
   mat.onBeforeCompile = (shader) => {
     shader.uniforms["uSunDir"] = shared.uSunDir;
     shader.uniforms["uSunColor"] = shared.uSunColor;
@@ -764,13 +824,17 @@ function enhanceStandardShader(
     shader.uniforms["uSssIntensity"] = shared.uSssIntensity;
     shader.uniforms["uFogHeightFalloff"] = shared.uFogHeightFalloff;
     shader.uniforms["uFogBaseHeight"] = shared.uFogBaseHeight;
+    if (worldUv) {
+      shader.uniforms["uUvScale"] = { value: new T.Vector2(ux, uy) };
+    }
 
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
         /* glsl */ `
         #include <common>
-        varying float vSvitWorldY;
+        varying vec3 vSvitWorldPos;
+        ${worldUv ? "varying vec3 vSvitWorldNormal;" : ""}
         `,
       )
       .replace(
@@ -778,31 +842,146 @@ function enhanceStandardShader(
         /* glsl */ `
         #include <project_vertex>
         vec4 svitWp = vec4( transformed, 1.0 );
+        #ifdef USE_BATCHING
+          svitWp = batchingMatrix * svitWp;
+        #endif
         #ifdef USE_INSTANCING
           svitWp = instanceMatrix * svitWp;
         #endif
         svitWp = modelMatrix * svitWp;
-        vSvitWorldY = svitWp.y;
+        vSvitWorldPos = svitWp.xyz;
         `,
       );
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        "#include <common>",
+    if (worldUv) {
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <defaultnormal_vertex>",
         /* glsl */ `
-        #include <common>
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uRimColor;
-        uniform float uRimIntensity;
-        uniform float uRimScale;
-        uniform vec3 uSssColor;
-        uniform float uSssIntensity;
-        uniform float uFogHeightFalloff;
-        uniform float uFogBaseHeight;
-        varying float vSvitWorldY;
+        #include <defaultnormal_vertex>
+        vec3 svitObjN = objectNormal;
+        #ifdef USE_BATCHING
+          mat3 svitBm = mat3( batchingMatrix );
+          svitObjN /= max( vec3( dot( svitBm[0], svitBm[0] ), dot( svitBm[1], svitBm[1] ), dot( svitBm[2], svitBm[2] ) ), vec3( 1e-6 ) );
+          svitObjN = svitBm * svitObjN;
+        #endif
+        #ifdef USE_INSTANCING
+          mat3 svitIm = mat3( instanceMatrix );
+          svitObjN /= max( vec3( dot( svitIm[0], svitIm[0] ), dot( svitIm[1], svitIm[1] ), dot( svitIm[2], svitIm[2] ) ), vec3( 1e-6 ) );
+          svitObjN = svitIm * svitObjN;
+        #endif
+        mat3 svitMm = mat3( modelMatrix );
+        svitObjN /= max( vec3( dot( svitMm[0], svitMm[0] ), dot( svitMm[1], svitMm[1] ), dot( svitMm[2], svitMm[2] ) ), vec3( 1e-6 ) );
+        vSvitWorldNormal = svitMm * svitObjN;
         `,
-      )
+      );
+    }
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <common>",
+      /* glsl */ `
+      #include <common>
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uRimColor;
+      uniform float uRimIntensity;
+      uniform float uRimScale;
+      uniform vec3 uSssColor;
+      uniform float uSssIntensity;
+      uniform float uFogHeightFalloff;
+      uniform float uFogBaseHeight;
+      varying vec3 vSvitWorldPos;
+      ${
+        worldUv
+          ? /* glsl */ `
+      uniform vec2 uUvScale;
+      varying vec3 vSvitWorldNormal;
+      `
+          : ""
+      }
+      `,
+    );
+
+    if (worldUv) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <map_fragment>",
+          /* glsl */ `
+          vec3 svitWn = normalize( vSvitWorldNormal );
+          vec3 svitAn = abs( svitWn );
+          vec2 svitUv;
+          vec3 svitDpdU;
+          vec3 svitDpdV;
+          if ( svitAn.y >= svitAn.x && svitAn.y >= svitAn.z ) {
+            svitUv = vSvitWorldPos.xz * uUvScale;
+            svitDpdU = vec3( 1.0, 0.0, 0.0 );
+            svitDpdV = vec3( 0.0, 0.0, 1.0 );
+          } else if ( svitAn.x >= svitAn.z ) {
+            svitUv = vSvitWorldPos.zy * uUvScale;
+            svitDpdU = vec3( 0.0, 0.0, 1.0 );
+            svitDpdV = vec3( 0.0, 1.0, 0.0 );
+          } else {
+            svitUv = vSvitWorldPos.xy * uUvScale;
+            svitDpdU = vec3( 1.0, 0.0, 0.0 );
+            svitDpdV = vec3( 0.0, 1.0, 0.0 );
+          }
+          #ifdef USE_MAP
+            vec4 sampledDiffuseColor = texture2D( map, svitUv );
+            #ifdef DECODE_VIDEO_TEXTURE
+              sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
+            #endif
+            diffuseColor *= sampledDiffuseColor;
+          #endif
+          `,
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          /* glsl */ `
+          float roughnessFactor = roughness;
+          #ifdef USE_ROUGHNESSMAP
+            vec4 texelRoughness = texture2D( roughnessMap, svitUv );
+            roughnessFactor *= texelRoughness.g;
+          #endif
+          `,
+        )
+        .replace(
+          "#include <normal_fragment_maps>",
+          /* glsl */ `
+          #ifdef USE_NORMALMAP_TANGENTSPACE
+            vec3 mapN = texture2D( normalMap, svitUv ).xyz * 2.0 - 1.0;
+            mapN.xy *= normalScale;
+            vec3 svitPerturbedW = normalize( svitWn + svitDpdU * mapN.x - svitDpdV * mapN.y );
+            #ifdef FLIP_SIDED
+              svitPerturbedW = -svitPerturbedW;
+            #endif
+            #ifdef DOUBLE_SIDED
+              svitPerturbedW = svitPerturbedW * faceDirection;
+            #endif
+            normal = normalize( ( viewMatrix * vec4( svitPerturbedW, 0.0 ) ).xyz );
+          #endif
+          `,
+        )
+        .replace(
+          "#include <aomap_fragment>",
+          /* glsl */ `
+          #ifdef USE_AOMAP
+            float ambientOcclusion = ( texture2D( aoMap, svitUv ).r - 1.0 ) * aoMapIntensity + 1.0;
+            reflectedLight.indirectDiffuse *= ambientOcclusion;
+            #if defined( USE_CLEARCOAT )
+              clearcoatSpecularIndirect *= ambientOcclusion;
+            #endif
+            #if defined( USE_SHEEN )
+              sheenSpecularIndirect *= ambientOcclusion;
+            #endif
+            #if defined( USE_ENVMAP ) && defined( STANDARD )
+              float dotNV = saturate( dot( geometryNormal, geometryViewDir ) );
+              reflectedLight.indirectSpecular *= computeSpecularOcclusion( dotNV, ambientOcclusion, material.roughness );
+            #endif
+          #endif
+          `,
+        );
+    }
+
+    shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <lights_fragment_end>",
         /* glsl */ `
@@ -810,18 +989,18 @@ function enhanceStandardShader(
         {
           vec3 vSunView = normalize( ( viewMatrix * vec4( uSunDir, 0.0 ) ).xyz );
           float ndv = clamp( dot( geometryNormal, geometryViewDir ), 0.0, 1.0 );
-          // Schlick Fresnel Rim Lighting picking up sky/horizon atmospheric scatter
-          float fresnel = pow( 1.0 - ndv, 3.2 );
+          // Subtle Schlick Fresnel Rim Lighting picking up sky/horizon atmospheric scatter
+          float fresnel = pow( 1.0 - ndv, 3.6 );
           float skyUp = clamp( geometryNormal.y * 0.5 + 0.5, 0.15, 1.0 );
           reflectedLight.indirectSpecular += uRimColor * ( fresnel * uRimIntensity * uRimScale * skyUp );
           ${
             sss
               ? /* glsl */ `
-          // Foliage Subsurface Scattering: forward translucency + wrap diffuse glow when backlit by sun
+          // Foliage Subsurface Scattering: gentle forward translucency + wrap diffuse glow
           float backScatter = pow( clamp( dot( geometryViewDir, -vSunView ), 0.0, 1.0 ), 2.6 );
-          float wrap = clamp( ( dot( geometryNormal, vSunView ) + 0.55 ) / 1.55, 0.0, 1.0 );
-          vec3 sssGlow = uSssColor * uSunColor * ( backScatter * 0.85 + wrap * 0.25 ) * uSssIntensity;
-          reflectedLight.directDiffuse += sssGlow * diffuseColor.rgb * 0.9;
+          float wrap = clamp( ( dot( geometryNormal, vSunView ) + 0.5 ) / 1.5, 0.0, 1.0 );
+          vec3 sssGlow = uSssColor * uSunColor * ( backScatter * 0.72 + wrap * 0.22 ) * uSssIntensity;
+          reflectedLight.directDiffuse += sssGlow * diffuseColor.rgb * 0.75;
           `
               : ""
           }
@@ -834,7 +1013,7 @@ function enhanceStandardShader(
         #ifdef USE_FOG
           float svitDist = vFogDepth;
           // Volumetric height-attenuated exponential fog (denser misty veil near ground, clear upper sky)
-          float svitHeightFactor = exp( -max( 0.0, vSvitWorldY - uFogBaseHeight ) * uFogHeightFalloff );
+          float svitHeightFactor = exp( -max( 0.0, vSvitWorldPos.y - uFogBaseHeight ) * uFogHeightFalloff );
           float svitFog = 1.0 - exp( -fogDensity * fogDensity * svitDist * svitDist * ( 0.45 + 1.15 * svitHeightFactor ) );
           gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, clamp( svitFog, 0.0, 1.0 ) );
         #endif
@@ -853,9 +1032,9 @@ export interface LiveLightingHandles {
 }
 
 /**
- * Applies full procedural PBR texture quartets (Albedo + Normal + Roughness + AO),
- * foliage Subsurface Scattering, Fresnel Rim Lighting, and height-aware Volumetric Fog
- * directly inside the live viewer without bloating the exported SVIT.glb image count.
+ * Applies full procedural PBR texture quartets (Albedo + Normal + Roughness + AO) using
+ * exact world-space meter-scale UV projection, foliage Subsurface Scattering, Fresnel Rim Lighting,
+ * and height-aware Volumetric Fog without bloating the exported SVIT.glb image count.
  */
 export function applyCampusPbr(
   root: T.Object3D,
@@ -868,12 +1047,13 @@ export function applyCampusPbr(
     src: T.MeshStandardMaterial,
     opts: {
       maps?: CampusMaterialMaps;
+      /** Physical tile size in meters [widthM, heightM] for world-space box projection. */
+      tileMeters?: [number, number];
       normalScale?: number;
       aoIntensity?: number;
       roughness?: number;
       metalness?: number;
       envMapIntensity?: number;
-      repeat?: [number, number];
       glass?: boolean;
       lamp?: boolean;
       sss?: boolean;
@@ -886,21 +1066,15 @@ export function applyCampusPbr(
     const cloned = src.clone();
     cloned.userData["shared"] = false;
 
+    const hasMaps = Boolean(opts.maps);
     if (opts.maps) {
-      const [rx, ry] = opts.repeat ?? [1, 1];
-      const useScaled = (tex: T.CanvasTexture) => {
-        if (rx === 1 && ry === 1) return tex;
-        const copy = scaledTex(tex, rx, ry);
-        handles.ownedTextures.add(copy);
-        return copy;
-      };
-      cloned.map = useScaled(opts.maps.map);
-      cloned.normalMap = useScaled(opts.maps.normalMap);
-      const ns = opts.normalScale ?? 0.72;
+      cloned.map = opts.maps.map;
+      cloned.normalMap = opts.maps.normalMap;
+      const ns = opts.normalScale ?? 0.25;
       cloned.normalScale.set(ns, ns);
-      cloned.roughnessMap = useScaled(opts.maps.roughnessMap);
-      cloned.aoMap = useScaled(opts.maps.aoMap);
-      cloned.aoMapIntensity = opts.aoIntensity ?? 0.65;
+      cloned.roughnessMap = opts.maps.roughnessMap;
+      cloned.aoMap = opts.maps.aoMap;
+      cloned.aoMapIntensity = opts.aoIntensity ?? 0.55;
     }
 
     if (opts.roughness !== undefined) cloned.roughness = opts.roughness;
@@ -909,15 +1083,18 @@ export function applyCampusPbr(
 
     if (opts.glass) {
       cloned.roughness = 0.08;
-      cloned.metalness = 0.35;
-      cloned.envMapIntensity = 1.65;
+      cloned.metalness = 0.32;
+      cloned.envMapIntensity = 1.45;
       handles.glassMaterials.add(cloned);
     }
     if (opts.lamp) {
       handles.lampMaterials.add(cloned);
     }
 
+    const [tw, th] = opts.tileMeters ?? [4, 4];
     enhanceStandardShader(cloned, handles.shaderUniforms, {
+      worldUv: hasMaps,
+      uvScale: [1 / tw, 1 / th],
       sss: opts.sss,
       rimScale: opts.rimScale,
     });
@@ -946,12 +1123,12 @@ export function applyCampusPbr(
         roughness: 0.2,
         metalness: 0.05,
         lamp: true,
-        rimScale: 0.4,
+        rimScale: 0.3,
       });
       return;
     }
 
-    // Lush foliage: leafy canopies, palm fronds, courtyard shrubs -> Subsurface Scattering + Fresnel rim!
+    // Lush foliage: velvety matte canopies, palm fronds & shrubs (kills glossy bowling-ball sheen!)
     if (
       obj.userData["isFoliage"] === true ||
       hex === "#3c7344" ||
@@ -959,16 +1136,16 @@ export function applyCampusPbr(
       hex === "#40754e"
     ) {
       obj.material = cloneWithMaps(obj.material, {
-        roughness: 0.72,
+        roughness: 0.94,
         metalness: 0.0,
-        envMapIntensity: 0.38,
+        envMapIntensity: 0.14,
         sss: true,
-        rimScale: 1.4,
+        rimScale: 0.26,
       });
       return;
     }
 
-    // Window glazing & curtain walls (Fresnel rim + emissive night glow + bloom trigger)
+    // Window glazing & curtain walls (clean Fresnel reflections + night emissive glow)
     if (
       hex === "#4d8296" ||
       hex === "#487d9e" ||
@@ -981,105 +1158,104 @@ export function applyCampusPbr(
     ) {
       obj.material = cloneWithMaps(obj.material, {
         glass: true,
-        rimScale: 1.65,
+        rimScale: 1.25,
       });
       return;
     }
 
-    // Asphalt roads
+    // Smooth dark asphalt roads (uniform 5m x 5m world tile, zero zebra stretching!)
     if (hex === "#2c3742" || hex === "#333d47") {
       obj.material = cloneWithMaps(obj.material, {
         maps: textures.asphalt,
-        normalScale: 0.85,
-        aoIntensity: 0.7,
+        tileMeters: [5.0, 5.0],
+        normalScale: 0.22,
+        aoIntensity: 0.45,
         roughness: 1.0,
-        metalness: 0.04,
-        envMapIntensity: 0.55,
-        repeat: [2.5, 2.5],
-        rimScale: 0.35,
+        metalness: 0.03,
+        envMapIntensity: 0.35,
+        rimScale: 0.18,
       });
       return;
     }
 
-    // Campus lawns & courtyard grass
+    // Manicured campus lawns & courtyard grass (8m x 8m world tile -> smooth 4m mowing bands, zero moiré!)
     if (hex === "#38693b" || hex === "#517847" || hex === "#3e7040") {
       obj.material = cloneWithMaps(obj.material, {
         maps: textures.grass,
-        normalScale: 0.7,
-        aoIntensity: 0.58,
+        tileMeters: [8.0, 8.0],
+        normalScale: 0.18,
+        aoIntensity: 0.4,
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.32,
-        repeat: [3, 3],
+        envMapIntensity: 0.16,
         sss: true,
-        rimScale: 0.45,
+        rimScale: 0.2,
       });
       return;
     }
 
-    // Sandy playground & seamless circular horizon terrain
+    // Smooth sandy playground & seamless circular horizon terrain
     if (hex === "#d8b66f" || hex === "#e3c17a" || hex === "#dfd2b6") {
       const isHorizon = hex === "#dfd2b6";
       obj.material = cloneWithMaps(obj.material, {
         maps: textures.playground,
-        normalScale: isHorizon ? 0.35 : 0.65,
-        aoIntensity: isHorizon ? 0.35 : 0.55,
+        tileMeters: isHorizon ? [24.0, 24.0] : [12.0, 12.0],
+        normalScale: isHorizon ? 0.1 : 0.16,
+        aoIntensity: isHorizon ? 0.22 : 0.35,
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.28,
-        repeat: isHorizon ? [48, 48] : [8, 8],
-        rimScale: 0.15,
+        envMapIntensity: 0.18,
+        rimScale: 0.08,
       });
       return;
     }
 
-    // Interlocking concrete pavers & curbs
+    // Crisp architectural concrete pavers & curbs (2.4m x 2.4m -> neat 0.6m x 0.6m slabs everywhere!)
     if (hex === "#d5cfc3" || hex === "#b7bec2") {
       obj.material = cloneWithMaps(obj.material, {
         maps: textures.paver,
-        normalScale: 0.85,
-        aoIntensity: 0.72,
+        tileMeters: [2.4, 2.4],
+        normalScale: 0.3,
+        aoIntensity: 0.55,
         roughness: 1.0,
         metalness: 0.02,
-        envMapIntensity: 0.4,
-        repeat: [3, 3],
-        rimScale: 0.45,
+        envMapIntensity: 0.28,
+        rimScale: 0.22,
       });
       return;
     }
 
-    // Basketball court acrylic sports surface
+    // Smooth matte-satin basketball court acrylic sports surface
     if (hex === "#2d547a" || hex === "#b35b3c" || hex === "#35628e") {
       obj.material = cloneWithMaps(obj.material, {
         maps: textures.court,
-        normalScale: 0.45,
-        aoIntensity: 0.42,
+        tileMeters: [4.5, 4.5],
+        normalScale: 0.16,
+        aoIntensity: 0.28,
         roughness: 1.0,
-        metalness: 0.06,
-        envMapIntensity: 0.65,
-        repeat: [3, 2],
-        rimScale: 0.55,
+        metalness: 0.04,
+        envMapIntensity: 0.42,
+        rimScale: 0.3,
       });
       return;
     }
 
-    // Rooftop waterproofing terrace (extruded slabs use meter UVs; instanced walls use unit UVs)
+    // Rooftop waterproofing terrace (4m x 4m -> crisp 1m x 1m concrete slabs)
     if (hex === "#e0d8c8" || hex === "#e6dfce" || hex === "#e4e3d8") {
-      const isExtrudedSlab = obj.geometry instanceof T.ExtrudeGeometry;
       obj.material = cloneWithMaps(obj.material, {
         maps: textures.roof,
-        normalScale: 0.68,
-        aoIntensity: 0.65,
+        tileMeters: [4.0, 4.0],
+        normalScale: 0.28,
+        aoIntensity: 0.5,
         roughness: 1.0,
         metalness: 0.02,
-        envMapIntensity: 0.38,
-        repeat: isExtrudedSlab ? [0.09, 0.09] : [1.2, 1.2],
-        rimScale: 0.55,
+        envMapIntensity: 0.28,
+        rimScale: 0.25,
       });
       return;
     }
 
-    // SVIT cream stucco masonry & parapet walls
+    // SVIT cream architectural stucco masonry & interior walls (smooth 6m x 6m plaster)
     if (
       hex === "#f3e4c9" ||
       hex === "#e6dfd3" ||
@@ -1089,63 +1265,63 @@ export function applyCampusPbr(
     ) {
       obj.material = cloneWithMaps(obj.material, {
         maps: textures.stucco,
-        normalScale: 0.65,
-        aoIntensity: 0.55,
+        tileMeters: [6.0, 6.0],
+        normalScale: 0.24,
+        aoIntensity: 0.38,
         roughness: 1.0,
-        metalness: 0.02,
-        envMapIntensity: 0.48,
-        repeat: [1.5, 1.5],
-        rimScale: 0.85,
+        metalness: 0.01,
+        envMapIntensity: 0.28,
+        rimScale: 0.32,
       });
       return;
     }
 
-    // Terracotta / sandstone plinth & architectural bands
+    // Terracotta / sandstone plinth & architectural bands (3.2m x 1.6m ashlar courses)
     if (hex === "#ae6839" || hex === "#d99b58" || hex === "#c99c66" || hex === "#e1ae76") {
       obj.material = cloneWithMaps(obj.material, {
         maps: textures.terracotta,
-        normalScale: 0.92,
-        aoIntensity: 0.72,
+        tileMeters: [3.2, 1.6],
+        normalScale: 0.34,
+        aoIntensity: 0.55,
         roughness: 1.0,
-        metalness: 0.05,
-        envMapIntensity: 0.52,
-        repeat: [1.5, 1.5],
-        rimScale: 0.95,
-      });
-      return;
-    }
-
-    // Terrazzo corridor & room flooring
-    if (hex === "#c4d6cf" || hex === "#dcc5a4" || hex === "#81bdb8" || hex === "#a5bbdb") {
-      obj.material = cloneWithMaps(obj.material, {
-        maps: textures.terrazzo,
-        normalScale: 0.38,
-        aoIntensity: 0.42,
-        roughness: 1.0,
-        metalness: 0.05,
-        envMapIntensity: 0.62,
-        repeat: [1, 1],
+        metalness: 0.03,
+        envMapIntensity: 0.34,
         rimScale: 0.4,
       });
       return;
     }
 
-    // Surrounding hostel / canteen masonry
-    if (hex === "#7f2c4a" || hex === "#6b3c8a" || hex === "#2b4a66" || hex === "#48535d") {
+    // Crisp polished institutional terrazzo corridor & room flooring (2.4m x 2.4m -> clean 1.2m slabs!)
+    if (hex === "#c4d6cf" || hex === "#dcc5a4" || hex === "#81bdb8" || hex === "#a5bbdb") {
       obj.material = cloneWithMaps(obj.material, {
-        maps: textures.stucco,
-        normalScale: 0.68,
-        aoIntensity: 0.6,
+        maps: textures.terrazzo,
+        tileMeters: [2.4, 2.4],
+        normalScale: 0.16,
+        aoIntensity: 0.38,
         roughness: 1.0,
         metalness: 0.04,
         envMapIntensity: 0.44,
-        repeat: [3, 2],
-        rimScale: 0.75,
+        rimScale: 0.22,
       });
       return;
     }
 
-    // Aluminum & architectural steelwork (crisp rim reflections)
+    // Surrounding hostel / canteen masonry (smooth 6m x 6m architectural stucco)
+    if (hex === "#7f2c4a" || hex === "#6b3c8a" || hex === "#2b4a66" || hex === "#48535d") {
+      obj.material = cloneWithMaps(obj.material, {
+        maps: textures.stucco,
+        tileMeters: [6.0, 6.0],
+        normalScale: 0.24,
+        aoIntensity: 0.4,
+        roughness: 1.0,
+        metalness: 0.02,
+        envMapIntensity: 0.28,
+        rimScale: 0.32,
+      });
+      return;
+    }
+
+    // Aluminum & architectural steelwork (crisp satin rim reflections)
     if (
       hex === "#a5ab9e" ||
       hex === "#abb9c0" ||
@@ -1155,10 +1331,10 @@ export function applyCampusPbr(
       hex === "#1f272b"
     ) {
       obj.material = cloneWithMaps(obj.material, {
-        roughness: 0.28,
+        roughness: 0.3,
         metalness: 0.72,
-        envMapIntensity: 1.28,
-        rimScale: 1.25,
+        envMapIntensity: 1.15,
+        rimScale: 0.9,
       });
     }
   });

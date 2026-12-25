@@ -212,9 +212,29 @@ const sharedGlassBoard = new T.MeshStandardMaterial({
   metalness: 0.28,
 });
 sharedGlassBoard.userData["shared"] = true;
+function buildLeafyCrownGeometry(): T.BufferGeometry {
+  const geo = new T.IcosahedronGeometry(1, 1);
+  const pos = geo.attributes["position"];
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Gentle organic foliage lobes + slightly flatter base silhouette
+    const lobe =
+      1.0 +
+      Math.sin(x * 3.1 + y * 2.3) * 0.08 +
+      Math.cos(z * 2.9 - y * 2.1) * 0.07 +
+      Math.sin((x + z) * 4.2) * 0.04;
+    const flattenY = y < 0 ? 0.84 : 1.0;
+    pos.setXYZ(i, x * lobe, y * lobe * flattenY, z * lobe);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 const sharedUnitBox = new T.BoxGeometry(1, 1, 1);
 const sharedTrunkGeo = new T.CylinderGeometry(0.16, 0.3, 1, 6);
-const sharedCrownGeo = new T.IcosahedronGeometry(1, 1);
+const sharedCrownGeo = buildLeafyCrownGeometry();
 const sharedPalmTrunkGeo = new T.CylinderGeometry(0.11, 0.22, 6.4, 6);
 const sharedFrondGeo = buildPalmFrondGeometry();
 const sharedRimGeo = new T.TorusGeometry(0.23, 0.028, 8, 16);
@@ -224,13 +244,13 @@ const sharedLampBulbGeo = new T.SphereGeometry(0.2, 7, 5);
 const sharedWaterTankGeo = new T.CylinderGeometry(0.85, 0.85, 1.65, 10);
 const sharedLeafMat = new T.MeshStandardMaterial({
   color: "#ffffff",
-  roughness: 0.88,
-  metalness: 0.02,
+  roughness: 0.94,
+  metalness: 0.0,
 });
 const sharedFrondMat = new T.MeshStandardMaterial({
   color: "#ffffff",
-  roughness: 0.78,
-  metalness: 0.02,
+  roughness: 0.9,
+  metalness: 0.0,
   side: T.DoubleSide,
 });
 const sharedNetMat = new T.MeshStandardMaterial({
@@ -411,10 +431,12 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
         group.add(mesh);
       } else {
         addBox(o.w, 0.06, o.h, cx, -0.01, cz, roadMat, false, o.id);
-        // Dashed lane markings along longer axis (top = +0.038)
+        // Dashed lane markings along longer axis (top = +0.038), clear of zebra crosswalk at t=12
         const alongX = o.w >= o.h;
         const len = alongX ? o.w : o.h;
+        const hasCrosswalk = len >= 50;
         for (let t = 4; t <= len - 4; t += 6.5) {
+          if (hasCrosswalk && Math.abs(t - 12) < 4.2) continue;
           pose.position.set(alongX ? o.x + t : cx, 0.032, alongX ? cz : o.y + t);
           pose.rotation.set(0, 0, 0);
           pose.scale.set(alongX ? 2.6 : 0.22, 0.012, alongX ? 0.22 : 2.6);
@@ -1041,9 +1063,9 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
   if (leafyTrees.length) {
     const trunks = new T.InstancedMesh(sharedTrunkGeo, trunkMat, leafyTrees.length);
     const crowns = new T.InstancedMesh(sharedCrownGeo, sharedLeafMat, leafyTrees.length * 3);
-    const shadesDark = [new T.Color("#29582c"), new T.Color("#2f6331"), new T.Color("#36612d")];
-    const shadesMid = [new T.Color("#3e7a3a"), new T.Color("#437f3e"), new T.Color("#4f853c")];
-    const shadesLight = [new T.Color("#5c9648"), new T.Color("#68a14d"), new T.Color("#72a650")];
+    const shadesDark = [new T.Color("#2b4f2e"), new T.Color("#315734"), new T.Color("#35522f")];
+    const shadesMid = [new T.Color("#3d683b"), new T.Color("#436f40"), new T.Color("#4b723f")];
+    const shadesLight = [new T.Color("#527e46"), new T.Color("#5c874b"), new T.Color("#638b4e")];
 
     leafyTrees.forEach((t, i) => {
       const tx = t.x + t.w / 2;
