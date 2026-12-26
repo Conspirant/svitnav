@@ -36,6 +36,7 @@ for (const floor of doc.floors) {
       Object.defineProperty(canvas, "data", { value: undefined });
       return canvas;
     },
+    { atrium: floor.level === 1 ? doc.objects.find(o => o.type === "entrance" && o.points?.length === 3) : undefined },
   );
   model.name = floor.name;
   model.position.y = floor.level * rise;

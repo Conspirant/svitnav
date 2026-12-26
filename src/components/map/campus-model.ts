@@ -1,3 +1,4 @@
+import { stairDirection } from "@/lib/map/stairs";
 import * as T from "three";
 import {
   doorFrame,
@@ -25,7 +26,7 @@ export function buildStorey(
   objects: MapObject[],
   level: number,
   makeCanvas?: Parameters<typeof roomNameplates>[1],
-  options: { includeFacade?: boolean } = {},
+  options: { includeFacade?: boolean; includeRoof?: boolean; atrium?: MapObject } = {},
 ) {
   const { includeFacade = true } = options;
   // Unlike the walkthrough there is no separate facade hiding perimeter walls.
@@ -34,10 +35,12 @@ export function buildStorey(
     ...objects.filter((o) => o.type === "door" || o.type === "window"),
     ...extraWindows,
   ];
+  const wallFixtures = [...fixtures, ...objects.filter((item) => item.openToSky)];
   const group = new T.Group();
   const parts = new T.Group();
   parts.add(courtyardParapets(objects, level));
-  const batches = new Map<T.Material, T.Matrix4[]>();
+  const batches = new Map<T.Material, { matrix: T.Matrix4; color?: T.Color }[]>();
+  const opaque = new Map<string, T.MeshStandardMaterial>();
   const finishes = new Map<string, T.MeshStandardMaterial>();
   function box(x: number, y: number, z: number, w: number, h: number, d: number, color: string) {
     if (!finishes.has(color))
@@ -48,10 +51,10 @@ export function buildStorey(
     return mesh;
   }
   const outline = objects.find((o) => o.type === "outline")!;
-  const shape = slabShapes(
-    outline,
-    objects.filter((o) => o.openToSky || (level > 0 && o.type === "stairs")),
-  );
+  const shape = slabShapes(outline, [
+    ...objects.filter((o) => o.openToSky || (level > 0 && o.type === "stairs")),
+    ...(options.atrium ? [options.atrium] : []),
+  ]);
   for (const o of [...objects, ...extraWindows]) {
     const { x, y: z, w, h: d, type } = o;
     const cx = x + w / 2,
@@ -59,7 +62,7 @@ export function buildStorey(
     if (o.openToSky) {
       if (!level) group.add(courtyardGarden(o));
     } else if (["room", "lab", "restroom"].includes(type)) {
-      parts.add(roomShell(o, fixtures));
+      parts.add(roomShell(o, wallFixtures));
       const color = type === "lab" ? "#81bdb8" : type === "restroom" ? "#a5bbdb" : "#dcc5a4";
       if (!o.points) box(cx, 0.01, cz, w - 0.08, 0.02, d - 0.08, color);
       else {
@@ -91,11 +94,10 @@ export function buildStorey(
       const threshold = level > 0 && stairThreshold(o);
       if (threshold) parts.add(threshold);
       if (level >= 2) continue;
-      const direction =
-        o.connector === "S-SOUTH" ? "north" : o.connector === "S-EAST" ? "west" : o.stairDirection;
+      const direction = stairDirection(o);
       const stair = o.stairFlights
         ? tracedStairs(o, rise)
-        : stairModel(w, d, rise, 0.02, direction);
+        : stairModel(w, d, rise, 0, direction, o.stairLanding);
       stair.position.set(cx, 0, cz);
       parts.add(stair);
     } else if (type === "elevator") {
@@ -164,21 +166,42 @@ export function buildStorey(
     if (!(part instanceof T.Mesh) || !(part.geometry instanceof T.BoxGeometry)) return;
     const { width, height, depth } = part.geometry.parameters;
     const matrix = part.matrixWorld.clone().scale(new T.Vector3(width, height, depth));
-    if (!batches.has(part.material)) batches.set(part.material, []);
-    batches.get(part.material)!.push(matrix);
+    let material = part.material;
+    let color: T.Color | undefined;
+    if (material instanceof T.MeshStandardMaterial && !material.transparent && !material.map) {
+      const key = [
+        material.roughness,
+        material.metalness,
+        material.side,
+        material.emissive.getHex(),
+      ].join("/");
+      color = material.color;
+      if (!opaque.has(key)) {
+        const finish = material.clone();
+        finish.color.set(0xffffff);
+        finish.userData["shared"] = false;
+        opaque.set(key, finish);
+      }
+      material = opaque.get(key)!;
+    }
+    if (!batches.has(material)) batches.set(material, []);
+    batches.get(material)!.push({ matrix, color });
     part.geometry.dispose();
   });
   const unit = new T.BoxGeometry();
   for (const [material, matrices] of batches) {
     const mesh = new T.InstancedMesh(unit, material, matrices.length);
-    matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
+    matrices.forEach(({ matrix, color }, i) => {
+      mesh.setMatrixAt(i, matrix);
+      if (color) mesh.setColorAt(i, color);
+    });
     mesh.castShadow = !material.transparent;
     mesh.receiveShadow = true;
     group.add(mesh);
   }
   const plates = roomNameplates(objects, makeCanvas);
   if (plates) group.add(plates);
-  if (level === 2) {
+  if (level === 2 && options.includeRoof !== false) {
     const roof = floorRoof(objects, undefined, [], true);
     roof.name = "Campus roof";
     group.add(roof);

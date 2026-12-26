@@ -1,161 +1,8 @@
+import { addTrees, addHorizon } from "./campus-trees";
 import * as T from "three";
+import { buildSvitCampusSite } from "@/lib/map/campus-site";
 import type { MapObject } from "@/lib/map/types";
-
-const r2 = (v: number) => +v.toFixed(2);
-
-/**
- * Generates the exact SVIT campus layout outside the untouched 110.65 x 110.65 m
- * L-shaped college building (BLOCK U + BLOCK V + BLOCK A), calibrated directly from
- * the real SVIT CAMPUS LAYOUT signboard (compass: N = +X, S = -X, E = +Y, W = -Y).
- * Every returned element is a real editable MapObject (grounds/road/court/building/tree/label).
- */
-export function buildSvitCampusSite(floorId: string): MapObject[] {
-  const out: MapObject[] = [];
-  let seq = 0;
-  const add = (
-    type: MapObject["type"],
-    name: string,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    extra: Partial<MapObject> = {},
-  ) => {
-    out.push({
-      id: `site-${++seq}`,
-      floorId,
-      type,
-      name,
-      x: r2(x),
-      y: r2(y),
-      w: r2(w),
-      h: r2(h),
-      ...extra,
-    });
-  };
-
-  // --- Asphalt road loop matching the signboard blue road (zero overlap inside L-shape) ---
-  // 1. South Courtyard Road (passes right in front of East Gate & below Block U)
-  add("road", "South Courtyard Road", 35.5, 49.5, 8.8, 61.2, { color: "#2c3742" });
-
-  // 2. Main Entrance Junction (diagonal bevel wrapping Block V corner)
-  const jPts: [number, number][] = [
-    [35.5, 49.5],
-    [49.8, 35.4],
-    [52.0, 35.4],
-    [52.0, 44.8],
-    [44.3, 44.8],
-    [44.3, 50.0],
-    [35.5, 50.0],
-  ];
-  add("road", "Main Entrance Junction", 35.5, 35.4, 16.5, 14.6, {
-    color: "#2c3742",
-    points: jPts,
-  });
-
-  // 3. Block A Avenue (runs beside Block A inner face from bevel to North Cross Road)
-  add("road", "Block A Avenue", 52.0, 35.4, 59.6, 9.4, { color: "#2c3742" });
-
-  // 4. North Cross Road (runs straight across North Gate edge of Block A)
-  add("road", "North Cross Road", 111.6, -1.0, 15.0, 74.5, { color: "#2c3742" });
-
-  // 5. East Main Avenue (long straight road past Civil/Mech Lab, Canteen, Play Ground & Girls Hostel & Mess)
-  add("road", "East Main Avenue", 44.3, 73.5, 239.2, 8.8, { color: "#2c3742" });
-
-  // --- Green lawn quad, strips & sandy Play Ground ---
-  add("grounds", "Courtyard Lawn", 45.6, 46.0, 64.6, 26.2, { color: "#38693b" });
-  add("grounds", "Lab Garden Strip", 46.5, 85.8, 76.5, 7.4, { color: "#38693b" });
-  add("grounds", "Play Ground", 130.0, -25.0, 112.0, 96.0, {
-    color: "#d8b66f",
-    category: "playground",
-  });
-  add("grounds", "Hostel Garden Strip 1", -1.5, -34.0, 38.0, 4.2, { color: "#38693b" });
-  add("grounds", "Hostel Garden Strip 2", -1.5, -42.5, 38.0, 4.2, { color: "#38693b" });
-
-  // --- Regulation Basketball Court (28 x 15 m, long axis N-S inside north half of Courtyard Lawn) ---
-  add("court", "Basketball Court", 80.0, 51.6, 28.0, 15.0, {
-    color: "#2d547a",
-    category: "basketball",
-  });
-
-  // --- Surrounding Campus Buildings (exact signboard positions & solid heights) ---
-  // Ground = Civil / Mech Lab; Floors 1 & 2 = SVFC Block (3 storeys matching SVIT exterior).
-  add("building", "Civil / Mech Lab · SVFC Block", 46.5, 94.2, 78.0, 20.6, {
-    color: "#f3e4c9",
-    blockHeight: 11.4,
-    category: "svit",
-  });
-  add("building", "Canteen", 148.5, 93.0, 29.5, 18.5, {
-    color: "#2b4a66",
-    blockHeight: 4.4,
-  });
-  add("building", "Girls Hostel & Mess", 245.5, 36.0, 37.5, 35.0, {
-    color: "#7f2c4a",
-    blockHeight: 9.2,
-  });
-  add("building", "Hostel Annex", 247.5, -25.0, 34.0, 12.0, {
-    color: "#6b3c8a",
-    blockHeight: 9.2,
-  });
-  add("building", "Girls Hostel", -26.0, -60.0, 18.2, 30.5, {
-    color: "#2b4a66",
-    blockHeight: 9.5,
-  });
-  add("building", "Boys Hostel", -57.5, -102.5, 53.0, 35.0, {
-    color: "#6b3c8a",
-    blockHeight: 11.4,
-  });
-
-  // --- Perimeter leafy trees strictly along signboard green borders ---
-  const addTree = (x: number, y: number, palm = false, size?: number) => {
-    const d = size ?? (palm ? 4.4 : 3.8);
-    add("tree", palm ? "Palm Tree" : "Tree", x - d / 2, y - d / 2, d, d, {
-      color: palm ? "#4d8a42" : "#386f38",
-      category: palm ? "palm" : "leafy",
-    });
-  };
-
-  // South outer fence behind Block U & Block V (x = -5.5)
-  for (let y = -22; y <= 116; y += 11.5) addTree(-5.5, y);
-  // East outer fence behind Block U & Civil/Mech Lab (y = 119.5)
-  for (let x = 6; x <= 122; x += 12.5) addTree(x, 119.5);
-  // Around Canteen outer edge
-  for (let x = 148; x <= 182; x += 11.5) addTree(x, 115.5);
-  // West outer fence beside Block A (y = -5.5, gap around West Gate at x=36..41)
-  for (let x = 48; x <= 108; x += 12) addTree(x, -5.5);
-  // Play Ground perimeter
-  for (let x = 132; x <= 240; x += 13.5) {
-    addTree(x, 71.5);
-    addTree(x, -28.0);
-  }
-  for (let y = -18; y <= 62; y += 14) addTree(243.5, y);
-  // East Main Avenue edge between courtyard & Play Ground
-  for (let x = 52; x <= 122; x += 14) addTree(x, 84.0);
-  // Hostel compound perimeter (top-right wing on signboard = negative X, negative Y)
-  for (let y = -108; y <= -30; y += 13) addTree(-72.0, y);
-  for (let x = -60; x <= 44; x += 13) addTree(x, -108.0);
-  for (let y = -98; y <= -32; y += 13.2) addTree(50.0, y);
-  // Girls Hostel inner edge
-  for (let x = -22; x <= -10; x += 12) addTree(x, -26.5);
-
-  // Full continuous border of leafy trees around Courtyard Lawn (mid green yard containing Basketball Court)
-  // South border (x = 47.0)
-  for (const y of [47.6, 53.8, 60.0, 66.2, 70.6]) addTree(47.0, y, false, 3.1);
-  // West & East borders (y = 47.5 & y = 70.7, keeping >=2.5 m clear of Basketball Court sidelines y=51.6..66.6)
-  for (let x = 53.2; x <= 108.6; x += 6.15) {
-    addTree(x, 47.5, false, 3.1);
-    addTree(x, 70.7, false, 3.1);
-  }
-  // North border (x = 108.9, clear of hoop & glass backboard at y=58..60)
-  for (const y of [52.8, 65.4]) addTree(108.9, y, false, 3.1);
-
-  // Palm grove (2 rows x 5 palms) between Girls Hostel & Mess and Hostel Annex
-  for (const px of [253, 271]) {
-    for (const py of [-6, 4, 14, 24, 31]) addTree(px, py, true);
-  }
-
-  return out;
-}
+export { buildSvitCampusSite };
 
 /**
  * Ensures any polygon is wound counter-clockwise in 2D (x, z) so extruded top faces point +Y.
@@ -172,26 +19,22 @@ function ensureCCW(pts: [number, number][]): [number, number][] {
 
 function buildPalmFrondGeometry(): T.BufferGeometry {
   // Single graceful arching palm frond blade extending along +Z from origin
-  const segs = 6;
+  const segs = 28;
   const length = 2.65;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    const z = t * length;
-    const y = Math.sin(t * Math.PI * 0.72) * 0.52 - t * t * 0.85;
-    const halfW = Math.sin(t * Math.PI) * 0.42 * (1 - t * 0.25) + 0.04 * (1 - t);
-    // Left edge, raised center rib, right edge for subtle 3D V-fold catching sunlight
-    positions.push(-halfW, y - 0.08 * halfW, z);
-    positions.push(0, y + 0.07, z);
-    positions.push(halfW, y - 0.08 * halfW, z);
-    uvs.push(0, t, 0.5, t, 1, t);
-    if (i < segs) {
-      const a = i * 3;
-      const b = (i + 1) * 3;
-      indices.push(a, b, a + 1, a + 1, b, b + 1);
-      indices.push(a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
+  for (let i = 0; i < segs; i++) {
+    const t = i / segs, t1 = (i + 1) / segs;
+    const height = (u: number) => Math.sin(u * Math.PI * .83)*.75 - u*u*1.32;
+    const halfW = Math.pow(Math.sin(t*Math.PI),.68)*.48+.04;
+    for (const side of [-1,1]) {
+      const a=positions.length/3;
+      const reach = side*halfW*(1+.11*Math.sin(i*13.4));
+      positions.push(0,height(t),t*length, 0,height(t1),t1*length,
+        reach,height(t)-.17,t*length+.36, reach*.97,height(t)-.2,t*length+.40);
+      uvs.push(0,t,0,t1,1,t,1,t1);
+      indices.push(a,a+1,a+2,a+2,a+1,a+3);
     }
   }
   const geo = new T.BufferGeometry();
@@ -280,7 +123,7 @@ for (const g of [
  * Builds the 3D SVIT campus surroundings directly from editable MapObject site features
  * (grounds/road/court/building/tree). Falls back to buildSvitCampusSite() when none exist yet.
  */
-export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
+export function buildCampusGrounds(sourceObjects?: MapObject[], canopy?: T.Texture): T.Group {
   const group = new T.Group();
   group.name = "campus-grounds";
 
@@ -347,7 +190,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     return mesh;
   };
 
-  // Ambient sandy base apron cleanly below all site layers (top = -0.14)
+  // Place the terrain beneath the authored site layers.
   let minX = -85,
     maxX = 295,
     minZ = -120,
@@ -371,6 +214,8 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
   const lampSpots: [number, number][] = [];
   const waterTankSpots: [number, number, number][] = [];
   const pose = new T.Object3D();
+  const plantingBeds: MapObject[] = [];
+  const edging: T.Matrix4[] = [];
   const leafyTrees: MapObject[] = [];
   const palmTrees: MapObject[] = [];
 
@@ -408,6 +253,26 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
         oval.userData["objectId"] = o.id;
         group.add(oval);
       } else if (o.w > 20 && o.h > 15) {
+        // Narrow precast edging on the inside of the path. Leave access gaps at corners.
+        const across = o.w > o.h;
+        const run = Math.max(o.w,o.h), span = Math.min(o.w,o.h);
+        const segments = Math.floor((run-4)/1.2);
+        const step = (run-4)/segments;
+        for (const side of [-1,1]) for(let i=0;i<segments;i++) {
+          const offset = -run/2+2+(i+.5)*step;
+          const edge = side*(span/2-.76);
+          const x=cx+(across?offset:edge),z=cz+(across?edge:offset);
+          pose.position.set(x,.094,z);
+          pose.scale.set(across?step-.012:.14,.13,across?.14:step-.012);
+          pose.rotation.set(0,0,0);
+          pose.updateMatrix();
+          edging.push(pose.matrix.clone());
+          if (canopy && i%9<6 && !items.some(item=>item.type==="court" &&
+            x>item.x-1.7 && x<item.x+item.w+1.7 && z>item.y-1.7 && z<item.y+item.h+1.7)) {
+            const w=.85+.16*Math.sin(i*7.1);
+            plantingBeds.push({...o,x:x-(across?0:side*.59)-w/2,y:z-(across?side*.59:0)-w/2,w,h:w});
+          }
+        }
         // Courtyard concrete walkway perimeter (top = +0.052)
         addBox(o.w + 1.4, 0.06, 1.4, cx, 0.022, o.y, walkMat, false, o.id);
         addBox(o.w + 1.4, 0.06, 1.4, cx, 0.022, o.y + o.h, walkMat, false, o.id);
@@ -1005,6 +870,12 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     }
   }
 
+  if (edging.length) {
+    const curbs=new T.InstancedMesh(sharedUnitBox, mat("#8c877d"),edging.length);
+    edging.forEach((matrix,i)=>curbs.setMatrixAt(i,matrix));
+    curbs.castShadow = curbs.receiveShadow = true;
+    group.add(curbs);
+  }
   if (dashes.length) {
     const dashMesh = new T.InstancedMesh(unitBox, dashMat, dashes.length);
     dashes.forEach((m, i) => dashMesh.setMatrixAt(i, m));
@@ -1060,7 +931,10 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     group.add(poles, bulbs);
   }
 
-  if (leafyTrees.length) {
+  if (canopy) {
+    addTrees(group, [...leafyTrees,...plantingBeds], canopy);
+    addHorizon(group, items, canopy);
+  } else if (leafyTrees.length) {
     const trunks = new T.InstancedMesh(sharedTrunkGeo, trunkMat, leafyTrees.length);
     const crowns = new T.InstancedMesh(sharedCrownGeo, sharedLeafMat, leafyTrees.length * 3);
     const shadesDark = [new T.Color("#2b4f2e"), new T.Color("#315734"), new T.Color("#35522f")];
@@ -1072,7 +946,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
       const tz = t.y + t.h / 2;
       const jitter = ((i * 73) % 13) / 13;
       const sc = Math.max(0.5, Math.min(2.6, Math.min(t.w, t.h) / 3.8)) * (0.9 + jitter * 0.24);
-      const trunkH = 2.75 * sc;
+      const trunkH = 4.65 * sc;
       const yaw = (i * 1.73) % (Math.PI * 2);
 
       pose.position.set(tx, trunkH / 2, tz);
@@ -1125,7 +999,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
   }
 
   if (palmTrees.length) {
-    const frondCount = 8;
+    const frondCount = 13;
     const palmTrunks = new T.InstancedMesh(sharedPalmTrunkGeo, trunkMat, palmTrees.length);
     const fronds = new T.InstancedMesh(
       sharedFrondGeo,
@@ -1141,21 +1015,21 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
       const sc = Math.max(0.55, Math.min(2.2, Math.min(p.w, p.h) / 4.4));
       const tiltX = 0.07 * ((i % 3) - 1);
       const tiltZ = 0.06 * (i % 2 ? 1 : -1);
-      pose.position.set(px, 3.15 * sc, pz);
+      const trunkScale = sc * 1.22;
+      pose.position.set(px, 3.15 * trunkScale, pz);
       pose.rotation.set(tiltX, i * 1.1, tiltZ);
-      pose.scale.set(sc, sc, sc);
+      pose.scale.set(sc, trunkScale, sc);
       pose.updateMatrix();
       palmTrunks.setMatrixAt(i, pose.matrix);
 
       // Crown top offset matching tilted trunk tip
-      const crownX = px + Math.sin(tiltZ) * 3.1 * sc;
-      const crownY = 6.2 * sc;
-      const crownZ = pz - Math.sin(tiltX) * 3.1 * sc;
+      const tip = new T.Vector3(0,3.13,0).applyMatrix4(pose.matrix);
+      const {x:crownX, y:crownY, z:crownZ} = tip;
       for (let f = 0; f < frondCount; f++) {
         const yaw = (f / frondCount) * Math.PI * 2 + i * 0.7;
         const pitch = f % 2 === 0 ? -0.18 : 0.08;
         pose.position.set(crownX, crownY, crownZ);
-        pose.rotation.set(pitch, yaw, 0);
+        pose.rotation.set(pitch, yaw, 0, "YXZ");
         pose.scale.set(sc * (0.92 + (f % 3) * 0.1), sc, sc * (0.88 + (f % 2) * 0.18));
         pose.updateMatrix();
         fronds.setMatrixAt(fIdx, pose.matrix);
@@ -1171,7 +1045,7 @@ export function buildCampusGrounds(sourceObjects?: MapObject[]): T.Group {
     if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
     palmTrunks.computeBoundingSphere();
     fronds.computeBoundingSphere();
-    palmTrunks.castShadow = fronds.castShadow = false;
+    palmTrunks.castShadow = fronds.castShadow = true;
     fronds.receiveShadow = true;
     group.add(palmTrunks, fronds);
   }

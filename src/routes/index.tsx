@@ -171,7 +171,6 @@ function PlacePicker({ label, value, places, floors, floorName, onPick, icon, cu
 }
 
 const StudentMapObject = memo(ObjectShape);
-const CampusModel = lazy(() => import("@/components/map/CampusModel"));
 async function loadStudentMap(forceDefault: boolean): Promise<{ doc: MapDoc; at: string; isDefault: boolean }> {
   if (!forceDefault) {
     const published = await loadPublished();
@@ -189,7 +188,6 @@ function MapPage() {
   const [tour,setTour] = useState(false);
   const [mapOnly, setMapOnly] = useState(false);
   const forceDefault = useLocation({ select: loc => new URLSearchParams(loc.searchStr).get("map") === "svit" });
-  const [model, setModel] = useState(false);
   const [compare, setCompare] = useState(false);
   const { data, isPending: isLoading, error } = useQuery({
     queryKey: [forceDefault ? "svit-default" : "student-map"],
@@ -367,9 +365,6 @@ function MapPage() {
 
   return (
     <div className="relative flex h-dvh flex-col overflow-hidden bg-map-bg text-foreground">
-      {model && doc && <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Building model...</div>}>
-        <CampusModel doc={doc} close={() => setModel(false)} />
-      </Suspense>}
       {tour && doc && doc.floors.some(f=>f.id===floorId) && <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Loading walkthrough...</div>}>
         <Walkthrough routeLegs={tourLegs} readOnly walkMode walkArrival={walkArrival}
           onWalkTransition={stop => { setWalkArrival(stop.id); setFloorId(stop.floorId); }}
@@ -493,7 +488,6 @@ function MapPage() {
         {doc && doc.floors.some((f) => f.id === floorId && f.overlay) && (
           <button className="btn min-h-11 shadow-lg" aria-pressed={compare} onClick={() => setCompare(!compare)}>{compare ? "Navigation map" : "Blueprint"}</button>
         )}
-        {doc && <button className="btn min-h-11 shadow-lg" onClick={() => setModel(true)}>3D model</button>}
         {doc && <button className="btn min-h-11 shadow-lg" onClick={()=>setTour(true)}>3D walkthrough</button>}
         <button className="btn h-11 w-11 p-0 justify-center shadow-lg" onClick={() => zoomBy(1.22)} aria-label="Zoom in"><ZoomIn size={16} /></button>
         <button className="btn h-11 w-11 p-0 justify-center shadow-lg" onClick={() => zoomBy(1 / 1.22)} aria-label="Zoom out"><ZoomOut size={16} /></button>

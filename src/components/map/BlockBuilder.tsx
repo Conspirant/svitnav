@@ -1,3 +1,7 @@
+import { campusLighting } from "./campus-lighting";
+import { campusScans, parkLight } from "./campus-scans";
+import { walkCollision } from "./walk-collision";
+import { stairDirection, stairProgress } from "@/lib/map/stairs";
 import { campusClassroomWindows, roomNameplates } from "./campus-room-details";
 import { exteriorStorey } from "./exterior-storey";
 import { windowOverlapsOpening } from "./window-placement";
@@ -6,16 +10,25 @@ import { interiorElementModel } from "./interior-element-model";
 import { INTERIOR_ELEMENTS, stairDirectionFacing, type InteriorElement } from "@/lib/map/interior-elements";
 import { campusEntranceModel } from "./campus-entrance";
 import { buildCampusGrounds } from "./campus-grounds";
+import { buildCampusRoofDetails } from "./campus-roof-details";
+import {
+  applyCampusPbr,
+  createCampusTextures,
+  createShaderLightingUniforms,
+  MOOD_PRESETS,
+  type LiveLightingHandles,
+} from "./campus-pbr";
+import { buildContactAoOverlays } from "./campus-water";
 import { entranceFacade, frontEntrance, isCampusOffice, receptionPlacement, STOREY_HEIGHT } from "@/lib/map/entrance-facade";
 import { linkedDestinations } from "@/lib/map/editor-checks";
 import { wallDoorOpening } from "./door-opening";
-import { readSurfaceTexture, repeatSurface, terrazzoTexture } from "./surface-textures";
+import { readSurfaceTexture, repeatSurface } from "./surface-textures";
 import type { ReactNode } from "react";
 import type { RouteLeg } from "@/lib/map/pathfind";
 import { roomShell, fixtureModel, floorRoof, windowFrame, doorFrame, stairModel, tracedStairs, campusLift, campusStairWalls, courtyardGarden, courtyardParapets, stairThreshold } from "./room-shell";
 import { canFinishFloor, fittedFurniture } from "@/lib/map/finish-floor";
 import { containsPoint } from "@/lib/map/pathfind";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as T from "three";
 import { SITE_TYPES, TYPE_LABEL, CONNECTORS, type Floor, type MapObject, type ObjType, type RaisedBlock } from "@/lib/map/types";
 
@@ -80,7 +93,7 @@ type Props = {
 const palette = Object.keys(colors) as ObjType[];
 
 const button =
-  "rounded border border-white/25 bg-slate-900/90 px-3 py-2 text-sm text-white hover:bg-slate-700";
+  "rounded-lg border border-white/20 bg-slate-950/85 px-2 py-2 text-xs font-medium text-white shadow-sm hover:bg-slate-700 sm:px-3 sm:text-sm";
 
 const indoorFinishes: Partial<Record<ObjType, string>> = {
   corridor: "#ded8c7",
@@ -100,10 +113,98 @@ function isDoorHeader(door: MapObject, block: RaisedBlock) {
     && Math.abs((block.w ?? unit.w) - door.w) < 0.015 && Math.abs((block.h ?? unit.h) - door.h) < 0.015;
 }
 
-function campusStairDirection(stair: MapObject) {
-  if (stair.connector === "S-SOUTH" && stair.stairDirection === "south") return "north";
-  if (stair.connector === "S-EAST" && stair.stairDirection === "east") return "west";
-  return stair.stairDirection;
+/** Reduce draw calls without changing the active editor's pickable scene hierarchy. */
+function batchStaticBoxes(root: T.Group) {
+  root.updateWorldMatrix(true, true);
+  const inverse = root.matrixWorld.clone().invert();
+  const groups = new Map<string, T.Mesh<T.BoxGeometry, T.Material>[]>();
+  root.traverse(node => {
+    if (!(node instanceof T.Mesh) || node instanceof T.InstancedMesh ||
+        !(node.geometry instanceof T.BoxGeometry) || !(node.material instanceof T.Material) ||
+        node.material.transparent || !node.visible) return;
+    const key = [node.material.uuid, node.castShadow, node.receiveShadow, !!node.userData["walkThrough"]].join("/");
+    const list = groups.get(key);
+    if (list) list.push(node);
+    else groups.set(key, [node]);
+  });
+  for (const list of groups.values()) {
+    if (list.length < 4) continue;
+    const first = list[0];
+    const batch = new T.InstancedMesh(new T.BoxGeometry(), first.material, list.length);
+    batch.castShadow = first.castShadow;
+    batch.receiveShadow = first.receiveShadow;
+    batch.userData["walkThrough"] = first.userData["walkThrough"];
+    list.forEach((mesh, i) => {
+      const {width,height,depth} = mesh.geometry.parameters;
+      batch.setMatrixAt(i, new T.Matrix4().multiplyMatrices(inverse,mesh.matrixWorld)
+        .scale(new T.Vector3(width,height,depth)));
+      mesh.removeFromParent();
+      if (!mesh.geometry.userData["shared"]) mesh.geometry.dispose();
+    });
+    root.add(batch);
+  }
+}
+
+function wayfindingSign(title: string, subtitle: string, width: number) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 768;
+  canvas.height = 192;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#102f39";
+  ctx.fillRect(0, 0, 768, 192);
+  ctx.fillStyle = "#6be2c6";
+  ctx.fillRect(0, 0, 12, 192);
+  ctx.font = "bold 44px sans-serif";
+  ctx.fillText(subtitle.toUpperCase(), 46, 64, 685);
+  ctx.fillStyle = "#fffaf0";
+  ctx.font = "bold 76px sans-serif";
+  ctx.fillText(title, 42, 153, 685);
+  const map = new T.CanvasTexture(canvas);
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = 4;
+  const material = new T.MeshBasicMaterial({ map, toneMapped: false });
+  material.addEventListener("dispose", () => map.dispose());
+  return new T.Mesh(new T.PlaneGeometry(width, width / 4), material);
+}
+
+function campusLettering(entrance: MapObject, floors: Floor[]) {
+  const facade = entranceFacade(entrance, floors);
+  if (!facade || facade.length < 12) return;
+  const [x,z] = facade.position(.5);
+  const [nx,nz] = facade.outward;
+  const panel = new T.Group();
+  panel.position.set(x + nx*.34, facade.height-.82, z + nz*.34);
+  panel.rotation.y = Math.atan2(nx,nz);
+  const width = Math.min(11.6, facade.length*.62);
+  const face = document.createElement("canvas");
+  face.width=2048;
+  face.height=192;
+  const ctx=face.getContext("2d")!;
+  ctx.fillStyle="#152630";
+  ctx.fillRect(0,0,2048,192);
+  ctx.fillStyle="#d9b580";
+  ctx.fillRect(0,187,2048,5);
+  ctx.fillRect(0,0,2048,5);
+  ctx.font="bold 92px Arial, sans-serif";
+  ctx.textAlign="center";
+  ctx.fillStyle="#fff4d8";
+  ctx.shadowColor="#03080a";
+  ctx.shadowOffsetY=6;
+  ctx.shadowBlur=5;
+  ctx.fillText("SAI VIDYA INSTITUTE OF TECHNOLOGY",1024,128,1930);
+  const map=new T.CanvasTexture(face);
+  map.colorSpace=T.SRGBColorSpace;
+  map.anisotropy=8;
+  const mat=new T.MeshStandardMaterial({map,roughness:.5,metalness:.17});
+  mat.addEventListener("dispose",()=>map.dispose());
+  const sign=new T.Mesh(new T.PlaneGeometry(width,width*192/2048),mat);
+  sign.position.z=.13;
+  sign.userData["skipCampusPbr"]=true;
+  const backing=new T.Mesh(new T.BoxGeometry(width+.06,width*192/2048+.055,.25),
+    new T.MeshStandardMaterial({color:"#263238",metalness:.5,roughness:.42}));
+  backing.castShadow=true;
+  panel.add(sign,backing);
+  return panel;
 }
 
 function liftPortal(lift: MapObject) {
@@ -260,6 +361,9 @@ export default function BlockBuilder(props: Props) {
   const [spreadFloors, setSpreadFloors] = useState(false);
   const overviewActive = useRef(false);
   const [showRoof, setShowRoof] = useState(true);
+  const [showMinimap, setShowMinimap] = useState(true);
+  const minimapPlayerRef = useRef<SVGGElement>(null);
+  const minimapCoordRef = useRef<HTMLSpanElement>(null);
   const [liftStops, setLiftStops] = useState<MapObject[]>([]);
   const [spanStart, setSpanStart] = useState<[number, number] | null>(null);
   const selected = useRef({
@@ -310,21 +414,39 @@ export default function BlockBuilder(props: Props) {
       return;
     }
     const touchDevice = window.matchMedia("(pointer: coarse)").matches;
-    renderer.setPixelRatio(Math.min(devicePixelRatio, touchDevice ? 1.0 : 1.25));
+    const pixelBudget = touchDevice ? 1_250_000 : 2_350_000;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.type = T.PCFShadowMap;
     renderer.toneMapping = T.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.04;
+    const dayPreset = MOOD_PRESETS.day;
+    renderer.toneMappingExposure = dayPreset.exposure;
     const canvas = renderer.domElement;
     canvas.style.cssText = "width:100%;height:100%;display:block;touch-action:none";
     root.append(canvas);
     let needsFrame = true;
     const scene = new T.Scene();
+    const textures = createCampusTextures(renderer);
+    const shaderUniforms = createShaderLightingUniforms("day");
+    const lightingHandles: LiveLightingHandles = {
+      glassMaterials: new Set(),
+      lampMaterials: new Set(),
+      ownedMaterials: new Set(),
+      ownedTextures: new Set(),
+      shaderUniforms,
+    };
+    const invalidate = (shadow = false) => {
+      needsFrame = true;
+      if (shadow) renderer.shadowMap.needsUpdate = true;
+    };
+    const scans = campusScans(renderer, touchDevice, invalidate);
+    textures.scans = scans;
+    const releaseSky = parkLight(scene, invalidate);
     const stacked = new T.Group();
     scene.add(stacked);
     let stackedObjects: MapObject[] | undefined;
     let groundsGroup: T.Group | undefined;
+    let contactAoGroup: T.Group | undefined;
     const disposeTree = (rootNode: T.Object3D) => {
       rootNode.traverse((node) => {
         if (node instanceof T.Mesh) {
@@ -339,6 +461,11 @@ export default function BlockBuilder(props: Props) {
       });
     };
     const clearGrounds = () => {
+      if (contactAoGroup) {
+        stacked.remove(contactAoGroup);
+        disposeTree(contactAoGroup);
+        contactAoGroup = undefined;
+      }
       if (!groundsGroup) return;
       stacked.remove(groundsGroup);
       disposeTree(groundsGroup);
@@ -352,12 +479,12 @@ export default function BlockBuilder(props: Props) {
         return;
       }
       for (const child of [...stacked.children]) {
-        if (child === groundsGroup) continue;
+        if (child === groundsGroup || child === contactAoGroup) continue;
         stacked.remove(child);
         disposeTree(child);
       }
     };
-    const defaultFloor = terrazzoTexture(renderer);
+    const defaultFloor = textures.terrazzo.map;
     const loader = new T.TextureLoader();
     const surfaceTextures: Partial<Record<"floor" | "wall", T.Texture>> = {};
     const surfaceUrls: Partial<Record<"floor" | "wall", string>> = {};
@@ -375,24 +502,18 @@ export default function BlockBuilder(props: Props) {
       }
       return changed;
     }
-    scene.background = new T.Color("#abd0e3");
-    scene.fog = new T.FogExp2("#d3e2e6", 0.007);
+    scene.background = new T.Color("#c9d8e1");
+    scene.fog = new T.FogExp2("#bbcbd2", .0032);
     const routeGroup = new T.Group();
-    const routeMaterial = new T.MeshBasicMaterial({ color: "#177e91", side: T.DoubleSide });
-    const markerMaterial = new T.MeshBasicMaterial({ color: "#e4fffa", side: T.DoubleSide });
+    const routeMaterial = new T.MeshBasicMaterial({ color: "#007c91", toneMapped: false, side: T.DoubleSide });
+    const markerMaterial = new T.MeshBasicMaterial({ color: "#effffd", toneMapped: false, side: T.DoubleSide });
     let routeSurfaces: MapObject[] = [];
     const routeLevel = (x: number, y: number) => routeSurfaces.reduce((top, o) => {
       if (!containsPoint(o, x, y)) return top;
       let height = o.floorThickness ?? 0;
       if (o.type === "stairs" || o.type === "escalator") {
-        const direction = o.stairDirection ?? (o.w > o.h ? "east" : "south");
-        const run = direction === "east" || direction === "west" ? o.w : o.h;
-        const along = direction === "east" ? x - o.x : direction === "west" ? o.x + run - x
-          : direction === "south" ? y - o.y : o.y + run - y;
-        const climb = run - T.MathUtils.clamp(o.stairLanding ?? 0, 0, run * 0.6);
-        const rise = o.blockHeight ?? 3;
-        const count = T.MathUtils.clamp(Math.ceil(rise / 0.18), 3, 24);
-        height = (o.floorThickness ?? 0.02) + rise * Math.min(count, 1 + Math.floor(along / climb * count)) / count;
+        const progress = stairProgress(o, x, y);
+        if (Number.isFinite(progress)) height += progress * (o.blockHeight ?? (o.connector?.startsWith("S-") ? STOREY_HEIGHT : 3)) + .21;
       }
       return Math.max(top, height + 0.055);
     }, 0.055);
@@ -424,8 +545,8 @@ export default function BlockBuilder(props: Props) {
           const p = path.getPoint(at);
           const tangent = path.getPoint(Math.min(1, at + 0.002)).sub(path.getPoint(Math.max(0, at - 0.002))).normalize();
           const y = routeLevel(p.x, p.z);
-          positions.push(p.x + tangent.z * 0.095, y, p.z - tangent.x * 0.095,
-            p.x - tangent.z * 0.095, y, p.z + tangent.x * 0.095);
+          positions.push(p.x + tangent.z * 0.15, y, p.z - tangent.x * 0.15,
+            p.x - tangent.z * 0.15, y, p.z + tangent.x * 0.15);
           const j = i * 2;
           if (i) indices.push(j - 2, j, j - 1, j - 1, j, j + 1);
         }
@@ -447,6 +568,7 @@ export default function BlockBuilder(props: Props) {
             const p = path.getPoint(at);
             const direction = path.getPoint(Math.min(1, at + 0.002)).sub(p);
             pose.rotation.y = Math.atan2(direction.x, direction.z);
+            pose.scale.setScalar(1.65);
             pose.position.set(p.x, routeLevel(p.x, p.z) + 0.003, p.z);
             pose.updateMatrix();
             arrows.setMatrixAt(i, pose.matrix);
@@ -461,8 +583,12 @@ export default function BlockBuilder(props: Props) {
         }
       }
     };
-    const camera = new T.PerspectiveCamera(70, 1, 0.04, 450);
+    const camera = new T.PerspectiveCamera(70, 1, 0.04, 1400);
     camera.rotation.order = "YXZ";
+    const lighting = touchDevice ? undefined : campusLighting(renderer, camera);
+    let lastDraw = 0;
+    let slowFrames = 0;
+    let scale = 1;
     const arrival = live.current.objects.find((o) => o.id === live.current.walkArrival);
     const featuredEntrance = frontEntrance(live.current.objects);
     const spawn = arrival ?? featuredEntrance ??
@@ -482,26 +608,32 @@ export default function BlockBuilder(props: Props) {
       const desk = live.current.objects.find((o) => o.interiorElement === "reception");
       const reception = desk ? { x: desk.x + desk.w / 2, y: desk.y + desk.h / 2 }
         : entrance && receptionPlacement(entrance, live.current.objects);
-      camera.lookAt(inside && reception ? (reception.x + x) / 2 : x, inside ? 1.95 : geometry.height * 0.43,
-        inside && reception ? (reception.y + z) / 2 : z);
+      // In portrait, framing both features would put a window mullion in the centre.
+      const frameDesk = inside && reception && root.clientWidth >= root.clientHeight;
+      camera.lookAt(frameDesk ? (reception.x + x) / 2 : x, inside ? 1.65 : geometry.height * .43,
+        frameDesk ? (reception.y + z) / 2 : z);
     };
     if (featuredEntrance && !arrival) viewEntrance(!!live.current.readOnly);
-    scene.add(new T.HemisphereLight(0xfffdf6, 0xe8e1d2, 2.05));
-    scene.add(new T.AmbientLight(0xfff8ec, 0.72));
-    // Warm architectural bounce lights illuminating the entrance foyer and stairwell landings
-    const foyerLight = new T.PointLight(0xffe8c2, 18, 36, 1.5);
+    else if (!arrival && live.current.walkMode && live.current.floor.level > 0) moveToHall();
+    // Pale tile and painted walls bounce diffuse daylight onto shaded ceilings.
+    scene.add(new T.HemisphereLight("#e6f2ff", "#f2f0ec", 1.12));
+    scene.add(new T.AmbientLight("#f8fbff", .26));
+    const foyerLight = new T.PointLight(0xfffaf2, 13, 36, 1.5);
     foyerLight.position.set(42, 3.2, 42);
-    const northHallLight = new T.PointLight(0xfff2da, 14, 34, 1.5);
+    const northHallLight = new T.PointLight(0xfffaf2, 11, 34, 1.5);
     northHallLight.position.set(70, 3.2, 20);
-    const southHallLight = new T.PointLight(0xfff2da, 14, 34, 1.5);
+    const southHallLight = new T.PointLight(0xfffaf2, 11, 34, 1.5);
     southHallLight.position.set(20, 3.2, 70);
     scene.add(foyerLight, northHallLight, southHallLight);
-    const sun = new T.DirectionalLight(0xfff5dc, 2.15);
-    sun.position.set(-45, 72, 55);
+    const sun = new T.DirectionalLight("#fff5e9", 4.25);
+    const sunDir = new T.Vector3(.775, .296, .558).normalize();
+    shaderUniforms.uSunDir.value.copy(sunDir);
+    sun.position.copy(sunDir).multiplyScalar(220);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.setScalar(touchDevice ? 1024 : 2048);
     sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.03;
+    sun.shadow.normalBias = touchDevice ? .14 : .075;
+    sun.shadow.radius = 2.6;
     sun.shadow.camera.near = 5;
     sun.shadow.camera.far = 260;
     sun.shadow.camera.left = -120;
@@ -509,7 +641,7 @@ export default function BlockBuilder(props: Props) {
     sun.shadow.camera.top = 120;
     sun.shadow.camera.bottom = -120;
     scene.add(sun, sun.target);
-    const fillLight = new T.DirectionalLight(0xd7e7ff, 0.55);
+    const fillLight = new T.DirectionalLight(dayPreset.fillColor, .32);
     fillLight.position.set(50, 38, -45);
     scene.add(fillLight);
     const ground = new T.Mesh(
@@ -544,7 +676,7 @@ export default function BlockBuilder(props: Props) {
       scene.add(blueprint);
     }
     const cube = new T.BoxGeometry(1, 1, 1);
-    const blockMat = new T.MeshLambertMaterial();
+    const blockMat = new T.MeshStandardMaterial({ roughness: 0.72, metalness: 0.04 });
     const outline = new T.LineSegments(
       new T.EdgesGeometry(cube),
       new T.LineBasicMaterial({ color: 0xffffff }),
@@ -557,8 +689,11 @@ export default function BlockBuilder(props: Props) {
     const clearPlan = () => {
       legacy.traverse((o) => {
         if (o instanceof T.Mesh || o instanceof T.LineLoop) {
-          o.geometry.dispose();
-          o.material.dispose();
+          if (o instanceof T.InstancedMesh) o.dispose();
+          if (!o.geometry.userData?.["shared"]) o.geometry.dispose();
+          if (o.material instanceof T.Material && !o.material.userData?.["shared"]) {
+            o.material.dispose();
+          }
         }
       });
       legacy.clear();
@@ -569,12 +704,54 @@ export default function BlockBuilder(props: Props) {
     let visibleBlocks: T.InstancedMesh | undefined;
     const detail = new T.Group();
     scene.add(detail);
+    const interiorGroup = new T.Group();
+    interiorGroup.name = "active-floor-interiors";
+    scene.add(interiorGroup);
+    const interiorNodes = new Map<string, { obj: MapObject; node: T.Object3D }>();
+    function clearInteriors() {
+      for (const { node } of interiorNodes.values()) disposeTree(node);
+      interiorNodes.clear();
+      interiorGroup.clear();
+    }
+    function syncInteriors(interiors: MapObject[]) {
+      const nextIds = new Set(interiors.map((o) => o.id));
+      let changed = false;
+      for (const [id, entry] of interiorNodes) {
+        if (!nextIds.has(id)) {
+          interiorGroup.remove(entry.node);
+          disposeTree(entry.node);
+          interiorNodes.delete(id);
+          changed = true;
+        }
+      }
+      for (const obj of interiors) {
+        const prev = interiorNodes.get(obj.id);
+        if (prev && prev.obj === obj) continue;
+        if (prev) {
+          interiorGroup.remove(prev.node);
+          disposeTree(prev.node);
+        }
+        const node = interiorElementModel(obj);
+        node.traverse((part) => {
+          if (part instanceof T.Mesh) {
+            part.castShadow = !part.material.transparent;
+            part.receiveShadow = true;
+          }
+        });
+        applyCampusPbr(node, textures, lightingHandles);
+        interiorGroup.add(node);
+        interiorNodes.set(obj.id, { obj, node });
+        changed = true;
+      }
+      return changed;
+    }
     const blockDetails = new T.Group();
     scene.add(blockDetails);
     function clearBlockDetails() {
       blockDetails.traverse((o) => {
         if (o instanceof T.Mesh) {
-          o.geometry.dispose();
+          if (o instanceof T.InstancedMesh) o.dispose();
+          if (!o.geometry.userData?.["shared"]) o.geometry.dispose();
           if (o.material instanceof T.Material && !o.material.userData?.["shared"]) {
             o.material.dispose();
           }
@@ -590,8 +767,10 @@ export default function BlockBuilder(props: Props) {
       roof.traverse((o) => {
         if (o instanceof T.Mesh) {
           if (o instanceof T.InstancedMesh) o.dispose();
-          o.geometry.dispose();
-          o.material.dispose();
+          if (!o.geometry.userData?.["shared"]) o.geometry.dispose();
+          if (o.material instanceof T.Material && !o.material.userData?.["shared"]) {
+            o.material.dispose();
+          }
         }
       });
       roof.clear();
@@ -599,25 +778,33 @@ export default function BlockBuilder(props: Props) {
     function clearDetails() {
       detail.traverse((o) => {
         if (o instanceof T.Mesh) {
-          o.geometry.dispose();
+          if (o instanceof T.InstancedMesh) o.dispose();
+          if (!o.geometry.userData?.["shared"]) o.geometry.dispose();
           if (o.material instanceof T.Material && !o.material.userData?.["shared"]) {
             o.material.dispose();
           }
         }
       });
       detail.clear();
-      if (visibleBlocks) {
-        scene.remove(visibleBlocks);
-        visibleBlocks.dispose();
-      }
     }
     let oldBlocks: Floor["blocks"];
     let oldInteriors: MapObject[] = [];
     let lastFloor: Floor | undefined;
+    let lastFloorId = live.current.floor.id;
     let lastObjects: MapObject[] | undefined;
     let walkingSurfaces: MapObject[] = [];
     let connectors: MapObject[] = [];
-    let collisionParts: { node: T.Object3D; bounds: T.Box3 }[] = [];
+    let canWalk = walkCollision([]);
+    let voids: MapObject[] = [];
+    function moveToHall() {
+      const hall = live.current.objects.find(o => o.type === "corridor" && !o.points && Math.min(o.w, o.h) > 2);
+      if (!hall) return;
+      camera.position.set(hall.x + hall.w / 2, 1.65, hall.y + hall.h / 2);
+      camera.rotation.set(-.08, hall.w > hall.h ? -Math.PI / 2 : 0, 0);
+    }
+    let stairTravel: { stair: MapObject; offset: number; destination: MapObject } | undefined;
+    let pendingFloor = false;
+    let routeStarted = false;
     function populateFloorPlan(
       target: T.Group,
       plan: MapObject[],
@@ -627,9 +814,11 @@ export default function BlockBuilder(props: Props) {
       wallTexture?: T.Texture,
       tagPlan = false,
     ) {
+      const hasEnvelope = plan.some(o => o.openToSky);
       [...plan, ...campusClassroomWindows(plan)].forEach((o, i) => {
+        if (hasEnvelope && o.type === "outline") return;
         if (o.openToSky) {
-          if (targetFloor.level === 0) target.add(courtyardGarden(o));
+          if (targetFloor.level === 0) target.add(courtyardGarden(o, scans.canopy));
           return;
         }
         if (SITE_TYPES.includes(o.type)) return;
@@ -645,7 +834,7 @@ export default function BlockBuilder(props: Props) {
         shape.position.y = o.floorThickness
           ? 0
           : /^(room|lab|restroom|corridor|lobby|entrance)$/.test(o.type)
-            ? (targetFloor.level > 0 ? 0.006 : -0.074)
+            ? -0.074
             : 0.006;
         if (tagPlan) {
           shape.userData["floorThickness"] = o.floorThickness;
@@ -686,13 +875,16 @@ export default function BlockBuilder(props: Props) {
       objects: MapObject[],
       plan: MapObject[],
       wallTexture?: T.Texture,
+      includeInteriors = true,
     ) {
       const level = live.current.floors.find(f => f.id === objects[0]?.floorId)?.level ?? 0;
       target.add(courtyardParapets(objects, level));
       const names = roomNameplates(objects);
       if (names) target.add(names);
       const wallFixtures = [...objects, ...campusClassroomWindows(plan)];
-      for (const object of objects.filter((o) => o.interiorElement)) target.add(interiorElementModel(object));
+      if (includeInteriors) {
+        for (const object of objects.filter((o) => o.interiorElement)) target.add(interiorElementModel(object));
+      }
       for (const lift of plan.filter((o) => o.type === "elevator")) target.add(lift.connector === "E1" ? campusLift(lift) : liftPortal(lift));
       for (const room of plan.filter(
         (o) =>
@@ -705,16 +897,26 @@ export default function BlockBuilder(props: Props) {
         const campus = ["S-CENTER","S-SOUTH","S-EAST"].includes(stair.connector ?? "");
         if (campus) {
           target.add(campusStairWalls(stair, level));
+          const floorName = live.current.floors.find(f => f.level === level)?.name ?? String(level);
+          const sign = wayfindingSign(stair.name, floorName, 1.9);
+          const alongZ = stair.connector === "S-SOUTH";
+          const bottomFlight = stair.stairFlights?.[0];
+          const cx = alongZ ? stair.x + stair.w / 2 : stair.x + stair.w + .04;
+          const cz = alongZ ? stair.y + stair.h + .04 : bottomFlight
+            ? bottomFlight.y + bottomFlight.h / 2 : stair.y + stair.h / 2;
+          sign.position.set(cx, 3.31, cz);
+          if (!alongZ) sign.rotation.y = Math.PI / 2;
+          target.add(sign);
           const threshold = level > 0 && stairThreshold(stair);
           if (threshold) target.add(threshold);
         }
-        if (campus && live.current.floors.find(f => f.id === stair.floorId)?.level === 2) continue;
-        const direction = campusStairDirection(stair);
+        if (campus && !live.current.floors.some(f => f.level > level)) continue;
+        const direction = stairDirection(stair);
         const model = stair.stairFlights ? tracedStairs(stair, STOREY_HEIGHT) : stairModel(
           stair.w,
           stair.h,
           campus ? STOREY_HEIGHT : stair.blockHeight ?? 3,
-          stair.floorThickness ?? 0.02,
+          stair.floorThickness ?? (campus ? 0 : 0.02),
           direction,
           stair.stairLanding,
         );
@@ -733,6 +935,10 @@ export default function BlockBuilder(props: Props) {
         }
       });
     }
+    // A published campus can keep every interior resident across stair and lift transitions.
+    // Editable plans and floors with user textures still need the active pickable meshes.
+    const staticCampus = !!live.current.readOnly && !!live.current.allObjects?.some(o => o.openToSky)
+      && !live.current.floors.some(f => f.surfaceTextures);
     function refresh() {
       const { objects, floor, floors } = live.current;
       if (lastFloor === floor && lastObjects === objects) return;
@@ -745,45 +951,49 @@ export default function BlockBuilder(props: Props) {
       const plan = objects.filter((o) => !SITE_TYPES.includes(o.type) && !o.interiorElement && (!o.block || o.type === "door" || (o.type === "window" && o.fixtureEdge)));
       const doors = plan.filter((o) => o.type === "door");
       const fixtures = plan.filter((o) => o.type === "door" || o.type === "window");
-      const interiors = objects.filter((o) => o.interiorElement);
+      const interiors = staticCampus ? [] : objects.filter((o) => o.interiorElement);
       const planChanged =
         texturesChanged ||
         plan.length !== oldObjects.length ||
         plan.some((o, i) => o !== oldObjects[i]);
-      const interiorChanged =
-        interiors.length !== oldInteriors.length ||
-        interiors.some((o, i) => o !== oldInteriors[i]);
       oldBlocks = floor.blocks;
       if (planChanged) {
-        clearPlan();
-        populateFloorPlan(legacy, plan, fixtures, floor, surfaceTextures.floor ?? defaultFloor, surfaceTextures.wall, true);
+        if (!staticCampus) {
+          clearPlan();
+          populateFloorPlan(legacy, plan, fixtures, floor, surfaceTextures.floor ?? defaultFloor, surfaceTextures.wall, true);
+          applyCampusPbr(legacy, textures, lightingHandles);
+          clearDetails();
+          populateFloorDetails(detail, objects, plan, surfaceTextures.wall, false);
+          applyCampusPbr(detail, textures, lightingHandles);
+        }
         oldObjects = plan;
-      }
-      if (planChanged || interiorChanged) {
-        clearDetails();
-      clearBlockDetails();
-        populateFloorDetails(detail, objects, plan, surfaceTextures.wall);
-        oldInteriors = interiors;
+
         clearRoof();
         const entrance = frontEntrance(objects);
         const roofGroup = floorRoof(objects, entrance, floors, floor.level === Math.max(...floors.map(f => f.level)));
         roofGroup.traverse((part) => {
           if (part instanceof T.Mesh) {
-            part.castShadow = true;
-            part.receiveShadow = true;
+            const skip = part.userData["skipShadow"] === true;
+            part.castShadow = !skip;
+            part.receiveShadow = !skip;
           }
         });
+        applyCampusPbr(roofGroup, textures, lightingHandles);
         roof.add(roofGroup);
-        if (objects.length) {
-          const minX = Math.min(...objects.map((o) => o.x));
-          const maxX = Math.max(...objects.map((o) => o.x + o.w));
-          const minZ = Math.min(...objects.map((o) => o.y));
-          const maxZ = Math.max(...objects.map((o) => o.y + o.h));
+        if (objects.some(o => !SITE_TYPES.includes(o.type))) {
+          let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+          for (const o of objects) {
+            if (SITE_TYPES.includes(o.type)) continue;
+            if (o.x < minX) minX = o.x;
+            if (o.x + o.w > maxX) maxX = o.x + o.w;
+            if (o.y < minZ) minZ = o.y;
+            if (o.y + o.h > maxZ) maxZ = o.y + o.h;
+          }
           const cx = (minX + maxX) / 2;
           const cz = (minZ + maxZ) / 2;
-          const half = Math.max(45, (maxX - minX) * 0.75, (maxZ - minZ) * 0.75);
+          const half = Math.max(45, (maxX - minX) * 0.82, (maxZ - minZ) * 0.82);
           sun.target.position.set(cx, 0, cz);
-          sun.position.set(cx - half * 0.45, Math.max(55, half * 0.8), cz + half * 0.55);
+          sun.position.copy(sun.target.position).addScaledVector(sunDir, half*2.25);
           sun.shadow.camera.left = -half;
           sun.shadow.camera.right = half;
           sun.shadow.camera.top = half;
@@ -793,13 +1003,15 @@ export default function BlockBuilder(props: Props) {
           sun.target.updateMatrixWorld();
         }
         renderer.shadowMap.needsUpdate = true;
-      } else if (visibleBlocks) {
-        scene.remove(visibleBlocks);
-        visibleBlocks.dispose();
-        visibleBlocks = undefined;
       }
-      clearBlockDetails();
-      blocks = [
+
+      // Incremental interior element sync: placing, rotating, moving, or deleting furniture
+      // only updates that single mesh instead of rebuilding the entire floor/roof/campus!
+      const interiorChanged = syncInteriors(interiors);
+      oldInteriors = interiors;
+      if (!planChanged && interiorChanged) return;
+
+      const nextBlocks: Piece[] = [
         ...objects
           .filter((o) => o.block && !o.interiorElement && o.type !== "door" && !(o.type === "window" && o.fixtureEdge))
           .map((o) => ({
@@ -823,6 +1035,29 @@ export default function BlockBuilder(props: Props) {
           return opening && b.layer < opening.top;
         });
       });
+
+      const blocksChanged =
+        planChanged ||
+        !visibleBlocks ||
+        nextBlocks.length !== blocks.length ||
+        nextBlocks.some((b, i) => {
+          const prev = blocks[i];
+          return (
+            !prev ||
+            b.x !== prev.x || b.y !== prev.y || b.layer !== prev.layer ||
+            b.w !== prev.w || b.h !== prev.h || b.height !== prev.height ||
+            b.type !== prev.type || b.color !== prev.color || b.windowStyle !== prev.windowStyle
+          );
+        });
+      if (!blocksChanged) return;
+
+      blocks = nextBlocks;
+      clearBlockDetails();
+      if (visibleBlocks) {
+        scene.remove(visibleBlocks);
+        visibleBlocks.dispose();
+        visibleBlocks = undefined;
+      }
 
       if (mesh) {
         scene.remove(mesh);
@@ -887,19 +1122,17 @@ export default function BlockBuilder(props: Props) {
         }
       });
       visibleBlocks.count = count;
+      applyCampusPbr(blockDetails, textures, lightingHandles);
       scene.add(visibleBlocks);
-      if (live.current.walkMode) {
-        collisionParts = [...legacy.children, ...detail.children, ...blockDetails.children, visibleBlocks]
-          .filter(node => !node.userData["stairId"])
-          .map(node => ({ node, bounds: new T.Box3().setFromObject(node) }));
-      }
     }
     const ray = new T.Raycaster();
     ray.far = 300;
     const center = new T.Vector2();
+
     let entryModel: T.Object3D | undefined;
     const sceneHits = () => ray.intersectObjects(entryModel
-      ? [entryModel, ...detail.children, ...blockDetails.children, ...legacy.children] : [...detail.children, ...blockDetails.children, ...legacy.children], true);
+      ? [entryModel, ...interiorGroup.children, ...detail.children, ...blockDetails.children, ...legacy.children]
+      : [...interiorGroup.children, ...detail.children, ...blockDetails.children, ...legacy.children], true);
     const findWallHit = () => {
       const wall = findSceneWallHit(sceneHits(), false);
       return wall?.edge ? { hit: wall.hit, edge: wall.edge } : null;
@@ -1181,13 +1414,15 @@ export default function BlockBuilder(props: Props) {
       camera.updateMatrixWorld();
       interiorRay.setFromCamera(center, camera);
       const hit = interiorRay.intersectObjects(
-        visibleBlocks ? [legacy, detail, blockDetails, visibleBlocks] : [legacy, detail, blockDetails],
+        visibleBlocks
+          ? [legacy, detail, interiorGroup, blockDetails, visibleBlocks]
+          : [legacy, detail, interiorGroup, blockDetails],
         true,
       )
         .find((item) => !(item.object instanceof T.Mesh) || item.object.geometry.type !== "ShapeGeometry");
       if (!hit) return undefined;
       let node: T.Object3D | null = hit.object;
-      while (node && node !== detail) {
+      while (node && node !== detail && node !== interiorGroup) {
         const id = node.userData[key] as string | undefined;
         if (id) return live.current.objects.find((o) => o.id === id);
         node = node.parent;
@@ -1587,15 +1822,26 @@ export default function BlockBuilder(props: Props) {
     function rebuildStack() {
       const { allObjects, floor, floors } = live.current;
       const source = allObjects ?? live.current.objects;
-      if (stackedObjects === source) return;
+      if (stackedObjects === source && lastStackFloorId === floor.id) return;
       const ranked = [...floors].sort((a, b) => a.level - b.level);
+      if (staticCampus && stackedObjects === source) {
+        const base = ranked.findIndex(f => f.id === floor.id);
+        for (const level of stacked.children) {
+          const offset = Number(level.userData["storeyIndex"] ?? 0) - base;
+          level.userData["floorOffset"] = offset;
+          level.position.y = offset * shaderUniforms.uFloorSpacing.value;
+        }
+        lastStackFloorId = floor.id;
+        lastVisKey = "";
+        return;
+      }
       const groundObjects = source.filter(o => o.floorId === ranked[0]?.id);
       const siteObjects = groundObjects.filter(o => SITE_TYPES.includes(o.type));
       const nonBlocks = source.filter(
-        (o) => !SITE_TYPES.includes(o.type) && (!o.block || o.type === "door" || (o.type === "window" && o.fixtureEdge)),
+        (o) => !SITE_TYPES.includes(o.type) && !o.interiorElement && (!o.block || o.type === "door" || (o.type === "window" && o.fixtureEdge)),
       );
       const buildingChanged =
-        lastStackFloorId !== floor.id ||
+        staticCampus || lastStackFloorId !== floor.id ||
         nonBlocks.length !== stackNonBlocks.length ||
         nonBlocks.some((o, i) => o !== stackNonBlocks[i]);
       const siteChanged =
@@ -1613,6 +1859,7 @@ export default function BlockBuilder(props: Props) {
       if (buildingChanged) {
         clearStack(false);
         entryModel = undefined;
+
         stackNonBlocks = nonBlocks;
         lastStackFloorId = floor.id;
         const baseIndex = ranked.findIndex((item) => item.id === floor.id);
@@ -1625,9 +1872,10 @@ export default function BlockBuilder(props: Props) {
           const footprints = entrance && envelope.length === 1 && !objects.some(o => o.openToSky) ? envelope : outlines.length ? outlines
             : objects.filter(o => ["room", "lab", "restroom", "lobby", "corridor"].includes(o.type));
           const level = new T.Group();
+          level.userData["storeyIndex"] = index;
           level.userData["floorOffset"] = index - baseIndex;
           level.userData["topStorey"] = index === ranked.length - 1;
-          level.position.y = (index - baseIndex) * (spreadActive ? 8.5 : STOREY_HEIGHT);
+          level.position.y = (index - baseIndex) * shaderUniforms.uFloorSpacing.value;
           for (const footprint of footprints) {
             const storey = exteriorStorey(footprint, entrance, floors, index === 0, index === ranked.length - 1, objects);
             storey.traverse((part) => {
@@ -1638,19 +1886,42 @@ export default function BlockBuilder(props: Props) {
             });
             level.add(storey);
           }
-          if (other.id !== floor.id && objects.length) {
+          if ((staticCampus || other.id !== floor.id) && objects.length) {
             const interiorGroup = new T.Group();
             interiorGroup.name = "storey-interior";
             const plan = objects.filter((o) => !SITE_TYPES.includes(o.type) && !o.interiorElement && (!o.block || o.type === "door" || (o.type === "window" && o.fixtureEdge)));
             const fixtures = plan.filter((o) => o.type === "door" || o.type === "window");
             populateFloorPlan(interiorGroup, plan, fixtures, other, surfaceTextures.floor ?? defaultFloor, surfaceTextures.wall, false);
-            populateFloorDetails(interiorGroup, objects, plan, surfaceTextures.wall);
+            populateFloorDetails(interiorGroup, objects, plan, surfaceTextures.wall, true);
             level.add(interiorGroup);
+          }
+          if (index === ranked.length - 1 && objects.some((o) => o.openToSky)) {
+            const roofDetails = buildCampusRoofDetails(objects);
+            roofDetails.name = "campus-roof-details";
+            level.add(roofDetails);
           }
           if (index === 0 && entrance) {
             const frontage = campusEntranceModel(entrance, floors, groundObjects, surfaceTextures.floor ?? defaultFloor);
-            if (frontage) { frontage.name = "campus-entrance"; level.add(frontage); entryModel = frontage; }
+            if (frontage) {
+              frontage.name = "campus-entrance";
+              level.add(frontage);
+              entryModel = frontage;
+              if (groundObjects.some(o=>o.connector==="S-CENTER")) {
+                const lettering=campusLettering(entrance,floors);
+                if (lettering) frontage.add(lettering);
+              }
+              const placement = frontage.userData["receptionTransform"] as T.Matrix4 | undefined;
+              if (placement) {
+                const sign = wayfindingSign("Reception", "SVIT", 1.52);
+                sign.position.set(-.23, 1.76, -.53);
+                sign.applyMatrix4(placement);
+                frontage.add(sign);
+              }
+            }
           }
+          applyCampusPbr(level, textures, lightingHandles);
+          const interior = level.getObjectByName("storey-interior");
+          if (interior instanceof T.Group) batchStaticBoxes(interior);
           stacked.add(level);
         });
       }
@@ -1659,9 +1930,13 @@ export default function BlockBuilder(props: Props) {
         clearGrounds();
         stackSiteObjects = siteObjects;
         if (groundObjects.some((o) => o.openToSky || SITE_TYPES.includes(o.type))) {
-          groundsGroup = buildCampusGrounds(groundObjects);
-          groundsGroup.position.y = -ranked.findIndex((item) => item.id === floor.id) * (spreadActive ? 8.5 : STOREY_HEIGHT);
+          groundsGroup = buildCampusGrounds(groundObjects, scans.canopy);
+          groundsGroup.position.y = -ranked.findIndex((item) => item.id === floor.id) * shaderUniforms.uFloorSpacing.value;
+          applyCampusPbr(groundsGroup, textures, lightingHandles);
           stacked.add(groundsGroup);
+          contactAoGroup = buildContactAoOverlays(groundObjects, textures.contactAo);
+          contactAoGroup.position.y = groundsGroup.position.y;
+          stacked.add(contactAoGroup);
           ground.visible = false;
           grid.visible = false;
         }
@@ -1669,7 +1944,11 @@ export default function BlockBuilder(props: Props) {
       if (groundsGroup) {
         const baseIndex = ranked.findIndex((item) => item.id === floor.id);
         groundsGroup.userData["floorOffset"] = -baseIndex;
-        groundsGroup.position.y = -baseIndex * (spreadActive ? 8.5 : STOREY_HEIGHT);
+        groundsGroup.position.y = -baseIndex * shaderUniforms.uFloorSpacing.value;
+        if (contactAoGroup) {
+          contactAoGroup.userData["floorOffset"] = -baseIndex;
+          contactAoGroup.position.y = groundsGroup.position.y;
+        }
       }
     };
     const showAllFloors = (active: boolean) => {
@@ -1684,10 +1963,10 @@ export default function BlockBuilder(props: Props) {
         const front = entrance && entranceFacade(entrance, live.current.floors);
         if (front) {
           const [x,z] = front.position(0.5), [nx,nz] = front.outward;
-          const base = Number(stacked.children[0]?.userData["floorOffset"] ?? 0) * STOREY_HEIGHT;
+          const base = -live.current.floors.filter(f => f.level < live.current.floor.level).length * STOREY_HEIGHT;
           const height = live.current.floors.length * STOREY_HEIGHT;
-          const distance = Math.max(18, height * 1.8, front.length * 1.2);
-          camera.position.set(x + nx*distance, base + height*0.75, z + nz*distance);
+          const distance = Math.max(18, height * 1.8, front.length * 1.2, front.length * .95 / Math.max(.38, camera.aspect));
+          camera.position.set(x + nx*distance - nz*distance*.39, base + height*.74, z + nz*distance + nx*distance*.39);
           camera.lookAt(x, base + height*0.48, z);
         } else {
           camera.position.y += 8;
@@ -1695,6 +1974,7 @@ export default function BlockBuilder(props: Props) {
         }
       } else {
         spreadActive = false;
+        shaderUniforms.uFloorSpacing.value = STOREY_HEIGHT;
         camera.position.copy(savedView.position);
         camera.quaternion.copy(savedView.rotation);
         for (const level of stacked.children) level.position.y = level.userData["floorOffset"] * STOREY_HEIGHT;
@@ -1719,7 +1999,7 @@ export default function BlockBuilder(props: Props) {
       else if (live.current.objects.some(o => o.openToSky)) grid.visible = outside && !overviewActive.current;
       const allFloorsLive = hasGrounds || live.current.objects.some(o => o.openToSky);
       for (const level of stacked.children) {
-        if (level === groundsGroup) { level.visible = true; continue; }
+        if (level === groundsGroup || level === contactAoGroup) { level.visible = true; continue; }
         const current = level.userData["floorOffset"] === 0;
         const above = Number(level.userData["floorOffset"]) > 0;
         level.visible = allFloorsLive || overviewActive.current || current || outside || (above && roofEnabled) || level.getObjectByName("campus-entrance") !== undefined;
@@ -1729,7 +2009,8 @@ export default function BlockBuilder(props: Props) {
           const cap = part.getObjectByName("storey-cap");
           if (cap) {
             const top = level.userData["topStorey"] === true;
-            cap.visible = !spreadActive && (top ? roofEnabled : (overviewActive.current || outside || above || (current && roofEnabled)));
+            // On the active floor (`current`), `roof` already renders the exact slab + stair cutouts at CLEAR_HEIGHT.
+            cap.visible = !spreadActive && !(current && roof.visible) && (!top || roofEnabled);
           }
         }
       }
@@ -1737,12 +2018,39 @@ export default function BlockBuilder(props: Props) {
     }
     actions.current = {
       refresh: () => {
+        const floorChanged = lastFloorId !== live.current.floor.id;
+        lastFloorId = live.current.floor.id;
         refresh();
         rebuildStack();
-        collisionParts = collisionParts.filter(p => p.node.name !== "campus-entrance");
-        if (entryModel && (live.current.walkMode || live.current.onWalkMode)) {
-          entryModel.updateWorldMatrix(true, true);
-          collisionParts.push({node: entryModel, bounds: new T.Box3().setFromObject(entryModel)});
+        if (floorChanged) {
+          lastVisKey = "";
+          showBuildingAtCamera();
+          const arrivalObj = live.current.walkArrival
+            ? live.current.objects.find((o) => o.id === live.current.walkArrival)
+            : undefined;
+          stairTravel = undefined;
+          pendingFloor = false;
+          if (live.current.walkMode) camera.position.y = 1.65;
+          if (!arrivalObj && live.current.walkMode) {
+            // Manual selection may put the previous viewpoint over an atrium or inside a wall.
+            moveToHall();
+          }
+          if (arrivalObj && arrivalObj.type !== "stairs") {
+            camera.position.set(arrivalObj.x + arrivalObj.w / 2, 1.65, arrivalObj.y + arrivalObj.h / 2);
+            connectorLatch = true;
+          }
+        }
+        if (live.current.walkMode) {
+          const { floor, floors, objects, allObjects } = live.current;
+          const ground = Math.min(...floors.map(f => f.level));
+          voids = objects.filter(o => o.openToSky);
+          if (floor.level === ground + 1) {
+            const atrium = frontEntrance((allObjects ?? []).filter(o => o.floorId === floors.find(f => f.level === ground)?.id));
+            if (atrium?.points?.length === 3) voids.push(atrium);
+          }
+          canWalk = walkCollision([legacy, detail, interiorGroup, blockDetails,
+            ...(visibleBlocks ? [visibleBlocks] : []),
+            ...stacked.children.filter(n => n !== groundsGroup && n !== contactAoGroup)]);
         }
         needsFrame = true;
       },
@@ -1751,12 +2059,13 @@ export default function BlockBuilder(props: Props) {
       showAllFloors,
       spreadFloors: (spread) => {
         spreadActive = spread;
+        shaderUniforms.uFloorSpacing.value = spread ? 8.5 : STOREY_HEIGHT;
         for (const level of stacked.children) {
-        if (level === groundsGroup) {
-          level.position.y = -Math.max(0, live.current.floor.level) * (spread ? 8.5 : STOREY_HEIGHT);
+        if (level === groundsGroup || level === contactAoGroup) {
+          level.position.y = -Math.max(0, live.current.floor.level) * shaderUniforms.uFloorSpacing.value;
           continue;
         }
-        level.position.y = Number(level.userData["floorOffset"]) * (spread ? 8.5 : STOREY_HEIGHT);
+        level.position.y = Number(level.userData["floorOffset"]) * shaderUniforms.uFloorSpacing.value;
       }
         lastVisKey = "";
         showBuildingAtCamera();
@@ -1876,34 +2185,67 @@ export default function BlockBuilder(props: Props) {
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
     window.addEventListener("blur", reset);
-    const resize = new ResizeObserver(() => {
+    const sizeCanvas = () => {
+      const pixels = Math.max(1, root.clientWidth * root.clientHeight);
+      renderer.setPixelRatio(scale * Math.min(devicePixelRatio, touchDevice ? 1.5 : 2, Math.sqrt(pixelBudget / pixels)));
       renderer.setSize(root.clientWidth, root.clientHeight, false);
       camera.aspect = root.clientWidth / Math.max(1, root.clientHeight);
       camera.updateProjectionMatrix();
       needsFrame = true;
-    });
+    };
+    const resize = new ResizeObserver(sizeCanvas);
     resize.observe(root);
     const previousCamera = new T.Vector3(NaN, NaN, NaN);
     const previousRotation = new T.Quaternion();
-    const collisionRay = new T.Raycaster();
-    const moveDirection = new T.Vector3();
     let lastSelection = selected.current;
     let lastWalkMode = false;
     let connectorLatch = !!arrival;
     let liftId: string | undefined;
-    const canStep = (dx: number, dz: number) => {
-      const distance = Math.hypot(dx, dz);
-      if (!distance) return true;
-      moveDirection.set(dx / distance, 0, dz / distance);
-      collisionRay.set(camera.position, moveDirection);
-      collisionRay.far = distance + 0.22;
-      const nearby = collisionParts.filter(part => part.bounds.distanceToPoint(camera.position) <= collisionRay.far);
-      return !collisionRay.intersectObjects(nearby.map(part => part.node), true)
-        .some((hit) => !hit.object.userData["walkThrough"]);
-    };
+    function walkAxis(dx: number, dz: number) {
+      if (pendingFloor || (!dx && !dz)) return;
+      const x = camera.position.x + dx, z = camera.position.z + dz;
+      const {floor, floors, allObjects} = live.current;
+      if (voids.some(o => containsPoint(o, x, z))) return;
+      if (floor.level > Math.min(...floors.map(f => f.level)) && envelopeAreas.length &&
+          !envelopeAreas.some(o => containsPoint(o, x, z))) return;
+      const stair = connectors.find(o => o.type === "stairs" && containsPoint(o, x, z));
+      let travel = stairTravel;
+      let feet = walkingSurfaces.reduce((top, o) => containsPoint(o,x,z) ? Math.max(top,o.floorThickness ?? 0) : top, 0);
+      let exit: MapObject | undefined;
+      if (stair) {
+        const progress = stairProgress(stair, x, z);
+        if (!Number.isFinite(progress)) return;
+        if (!travel) {
+          const descending = progress > .5;
+          const level = (o: MapObject) => floors.find(f => f.id === o.floorId)?.level ?? 0;
+          const destination = linkedDestinations(stair, allObjects ?? [])
+            .filter(o => descending ? level(o) < floor.level : level(o) > floor.level)
+            .sort((a,b) => Math.abs(level(a)-floor.level) - Math.abs(level(b)-floor.level))[0];
+          if (!destination) return;
+          travel = { stair, offset: descending ? -1 : 0, destination };
+        }
+        if (travel.stair !== stair) return;
+        feet += (travel.offset + progress) * (stair.blockHeight ?? (stair.connector?.startsWith("S-") ? STOREY_HEIGHT : 3));
+      } else if (travel) {
+        const rise = travel.stair.blockHeight ?? (travel.stair.connector?.startsWith("S-") ? STOREY_HEIGHT : 3);
+        if (Math.abs(camera.position.y - 1.65) > rise / 2) {
+          exit = travel.destination;
+          feet += travel.offset ? -rise : rise;
+        }
+        travel = undefined;
+      }
+      // Reject sideways jumps between flights, into the shaft, or off a landing.
+      if (Math.abs(feet + 1.65 - camera.position.y) > .29 || !canWalk(camera.position,x,z,feet)) return;
+      camera.position.set(x, feet + 1.65, z);
+      stairTravel = travel;
+      if (exit && live.current.onWalkTransition) {
+        pendingFloor = true;
+        live.current.onWalkTransition(exit);
+      }
+    }
     let prev = performance.now();
     renderer.setAnimationLoop((now) => {
-      const dt = Math.min(0.05, (now - prev) / 1000);
+      const dt = T.MathUtils.clamp((now - prev) / 1000, 0, .05);
       prev = now;
       const axis = (a: string, b: string) => Number(keys.has(a)) - Number(keys.has(b));
       turn(axis("ArrowRight", "ArrowLeft") * 650 * dt, axis("ArrowDown", "ArrowUp") * 650 * dt);
@@ -1918,64 +2260,22 @@ export default function BlockBuilder(props: Props) {
       const dz = (-Math.sin(yaw) * r - Math.cos(yaw) * f) * step;
       const walking = !!live.current.walkMode && !overviewActive.current;
       if (walking && (dx || dz || !lastWalkMode || needsFrame)) {
-        if (canStep(dx, 0)) camera.position.x += dx;
-        if (canStep(0, dz)) camera.position.z += dz;
-        const { x, z } = camera.position;
-        const connector = connectors.find((o) => containsPoint(o, x, z));
-        const surface = walkingSurfaces.reduce((top, o) => containsPoint(o, x, z) ? Math.max(top, o.floorThickness ?? 0) : top, 0);
-        let progress = 0, climbInput = 0;
-        if (connector && connector.type === "stairs") {
-          const direction = campusStairDirection(connector) ?? (connector.w > connector.h ? "east" : "south");
-          const acrossX = direction === "east" || direction === "west";
-          const run = acrossX ? connector.w : connector.h;
-          const span = acrossX ? connector.h : connector.w;
-          const rawRun = direction === "east" ? (x - connector.x) / connector.w
-            : direction === "west" ? 1 - (x - connector.x) / connector.w
-            : direction === "south" ? (z - connector.y) / connector.h : 1 - (z - connector.y) / connector.h;
-          climbInput = direction === "east" ? dx : direction === "west" ? -dx : direction === "south" ? dz : -dz;
-          if (connector.stairFlights?.length) {
-            const flights = connector.stairFlights;
-            const total = flights.reduce((sum, flight) => sum + flight.steps, 0);
-            let completed = 0;
-            for (const [index, flight] of flights.entries()) {
-              const next = flights[index+1];
-              const within = x >= flight.x && x <= flight.x+flight.w && z >= flight.y && z <= flight.y+flight.h;
-              if (within) {
-                const fx = (x-flight.x)/flight.w, fz = (z-flight.y)/flight.h;
-                const dir = flight.direction;
-                const fraction = dir === "east" ? fx : dir === "west" ? 1-fx : dir === "north" ? 1-fz : fz;
-                progress = (completed+fraction*flight.steps)/total;
-                climbInput = dir === "east" ? dx : dir === "west" ? -dx : dir === "north" ? -dz : dz;
-                break;
-              }
-              completed += flight.steps;
-              if (next && x < flights[0].x && (index === 0 ? z > next.y+next.h : z < flight.y)) {
-                progress = completed/total;
-                break;
-              }
-            }
-          } else if (span >= 2.0 && run >= 2.8) {
-            const landingD = connector.stairLanding && connector.stairLanding > 0
-              ? Math.min(run * 0.45, connector.stairLanding)
-              : Math.max(1.2, Math.min(run * 0.34, 2.8));
-            const climbFrac = (run - landingD) / run;
-            const lateral = acrossX
-              ? (direction === "east" ? 1 - (z - connector.y) / span : (z - connector.y) / span)
-              : (direction === "south" ? (x - connector.x) / span : 1 - (x - connector.x) / span);
-            if (rawRun >= climbFrac) {
-              progress = 0.5;
-            } else if (lateral >= 0.5) {
-              progress = 0.5 * (rawRun / climbFrac);
-            } else {
-              progress = 0.5 + 0.5 * (1 - rawRun / climbFrac);
-              climbInput = -climbInput;
-            }
-          } else {
-            progress = rawRun;
+        if (!lastWalkMode && !stairTravel) {
+          camera.position.y = 1.65;
+          const {x,z} = camera.position;
+          if (voids.some(o => containsPoint(o,x,z)) || connectors.some(o => o.type === "stairs" && containsPoint(o,x,z)) ||
+              (live.current.floor.level > 0 && envelopeAreas.length && !envelopeAreas.some(o => containsPoint(o,x,z)))) {
+            moveToHall();
           }
         }
-        camera.position.y = surface + 1.65 + (connector?.type === "stairs" ? progress * (connector.blockHeight ?? (connector.connector?.startsWith("S-") ? STOREY_HEIGHT : 3)) : 0);
-        if (!connector || (connector.type === "stairs" && progress > 0.3 && progress < 0.7)) connectorLatch = false;
+        const steps = Math.ceil(Math.hypot(dx,dz) / .095);
+        for (let i = 0; i < steps; i++) {
+          walkAxis(dx / steps, 0);
+          walkAxis(0, dz / steps);
+        }
+        const { x, z } = camera.position;
+        const connector = connectors.find(o => o.type !== "stairs" && containsPoint(o, x, z));
+        if (!connector) connectorLatch = false;
         const nextLift = connector?.type === "elevator" ? connector.id : undefined;
         if (nextLift !== liftId) {
           liftId = nextLift;
@@ -1986,15 +2286,14 @@ export default function BlockBuilder(props: Props) {
           const level = (floorId: string) => live.current.floors.find((floor) => floor.id === floorId)?.level ?? 0;
           const candidates = linkedDestinations(connector, live.current.allObjects ?? [])
             .sort((a, b) => Math.abs(level(a.floorId) - live.current.floor.level) - Math.abs(level(b.floorId) - live.current.floor.level));
-          const destination = connector.type === "stairs"
-            ? candidates.find((o) => level(o.floorId) > live.current.floor.level ? progress >= 0.72 && climbInput > 0 : progress <= 0.28 && climbInput < 0)
-            : connector.type === "elevator" ? undefined : candidates[0];
+          const destination = connector.type === "elevator" ? undefined : candidates[0];
           if (destination) {
             connectorLatch = true;
             live.current.onWalkTransition?.(destination);
           }
         }
       } else if (!walking) {
+        if (!overviewActive.current) stairTravel = undefined;
         camera.position.x += dx;
         camera.position.z += dz;
         camera.position.y = Math.max(0.35, camera.position.y + dt * speed * (Number(keys.has("Space")) - Number(keys.has("KeyC"))));
@@ -2010,6 +2309,18 @@ export default function BlockBuilder(props: Props) {
       const elevation = live.current.objects.some(o => o.openToSky) ? -live.current.floor.level * STOREY_HEIGHT : 0;
       ground.position.set(Math.floor(camera.position.x), elevation, Math.floor(camera.position.z));
       grid.position.set(ground.position.x, elevation + 0.004, ground.position.z);
+      if (minimapPlayerRef.current) {
+        const fx = -Math.sin(camera.rotation.y);
+        const fz = -Math.cos(camera.rotation.y);
+        const deg = (Math.atan2(fz, fx) * 180) / Math.PI;
+        minimapPlayerRef.current.setAttribute(
+          "transform",
+          `translate(${camera.position.x.toFixed(2)}, ${camera.position.z.toFixed(2)}) rotate(${deg.toFixed(1)})`,
+        );
+      }
+      if (minimapCoordRef.current) {
+        minimapCoordRef.current.textContent = `${camera.position.x.toFixed(1)}, ${camera.position.z.toFixed(1)} m · y ${camera.position.y.toFixed(1)}`;
+      }
       showBuildingAtCamera();
       const canEdit = !live.current.readOnly && !walking && !overviewActive.current;
       const prop = canEdit ? interiorPlacement() : null;
@@ -2036,9 +2347,24 @@ export default function BlockBuilder(props: Props) {
       if (displayedLegs !== live.current.routeLegs) {
         displayedLegs = live.current.routeLegs;
         renderRoute(displayedLegs);
-        if (live.current.readOnly && !arrival && !overviewActive.current && displayedLegs?.length) actions.current.showRouteStart();
+        if (!routeStarted && live.current.readOnly && !live.current.walkArrival && !overviewActive.current && displayedLegs?.length) {
+          routeStarted = true;
+          actions.current.showRouteStart();
+        }
       }
-      renderer.render(scene, camera);
+      // Only count consecutive moving frames. The renderer deliberately sleeps at rest.
+      if (dx || dz || f || r) {
+        const elapsed = now - lastDraw;
+        slowFrames = elapsed > 42 && elapsed < 350 ? slowFrames + 1 : Math.max(0,slowFrames - 1);
+        if (slowFrames >= 14 && scale > .72) {
+          scale = Math.max(.72, scale - .14);
+          slowFrames = 0;
+          sizeCanvas();
+        }
+      }
+      lastDraw = now;
+      if (lighting && scale > .72) lighting.render(scene);
+      else renderer.render(scene, camera);
     });
     return () => {
       if (document.pointerLockElement === canvas) document.exitPointerLock();
@@ -2051,7 +2377,9 @@ export default function BlockBuilder(props: Props) {
       window.removeEventListener("blur", reset);
       clearPlan();
       mesh?.dispose();
+      visibleBlocks?.dispose();
       clearDetails();
+      clearInteriors();
       clearBlockDetails();
       clearRoof();
       clearStack();
@@ -2068,9 +2396,14 @@ export default function BlockBuilder(props: Props) {
       clearRoute();
       routeMaterial.dispose();
       markerMaterial.dispose();
-      defaultFloor.dispose();
+      releaseSky();
+      scans.dispose();
+      for (const m of lightingHandles.ownedMaterials) m.dispose();
+      for (const t of lightingHandles.ownedTextures) t.dispose();
+      textures.dispose();
       surfaceTextures.floor?.dispose();
       surfaceTextures.wall?.dispose();
+      lighting?.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       canvas.remove();
@@ -2078,23 +2411,143 @@ export default function BlockBuilder(props: Props) {
   }, []);
   useEffect(() => {
     actions.current.refresh();
-  }, [props.objects, props.floor, props.allObjects]);
+  }, [props.objects, props.floor, props.allObjects, props.walkMode]);
   useEffect(() => {
     actions.current.setRoof(showRoof);
   }, [showRoof]);
+  const minimap = useMemo(() => {
+    const plan = props.objects.filter((o) => !SITE_TYPES.includes(o.type) && !o.block && !o.interiorElement);
+    const outlines = plan.filter((o) => o.type === "outline");
+    const boundsSrc = outlines.length ? outlines : plan;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const o of boundsSrc) {
+      if (o.x < minX) minX = o.x;
+      if (o.y < minY) minY = o.y;
+      if (o.x + o.w > maxX) maxX = o.x + o.w;
+      if (o.y + o.h > maxY) maxY = o.y + o.h;
+    }
+    if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = 110; maxY = 110; }
+    const pad = Math.max(4, Math.max(maxX - minX, maxY - minY) * 0.05);
+    const vw = maxX - minX + pad * 2;
+    const vh = maxY - minY + pad * 2;
+    const markerScale = Math.max(1, Math.max(vw, vh) / 38);
+    const toPoints = (o: MapObject) =>
+      (o.points && o.points.length >= 3
+        ? o.points
+        : [[o.x, o.y], [o.x + o.w, o.y], [o.x + o.w, o.y + o.h], [o.x, o.y + o.h]]
+      ).map(([x, y]) => `${x},${y}`).join(" ");
+    const fillOf = (o: MapObject) => {
+      if (o.openToSky) return "#1f4d2e";
+      if (o.type === "outline") return "#1e293b";
+      if (o.type === "corridor" || o.type === "lobby") return "#334155";
+      if (o.type === "stairs" || o.type === "escalator") return "#f59e0b";
+      if (o.type === "elevator") return "#38bdf8";
+      if (o.type === "entrance") return "#22c55e";
+      if (o.type === "restroom") return "#0e7490";
+      if (o.type === "lab") return "#3b82f6";
+      return "#475569";
+    };
+    const drawOrder = (o: MapObject) =>
+      o.type === "outline" ? 0
+        : o.type === "corridor" || o.type === "lobby" ? 1
+          : o.openToSky ? 3
+            : o.type === "stairs" || o.type === "elevator" || o.type === "entrance" ? 4
+              : 2;
+    const shapes = plan
+      .filter((o) => o.openToSky || ["outline", "room", "lab", "corridor", "lobby", "restroom", "stairs", "elevator", "escalator", "entrance"].includes(o.type))
+      .sort((a, b) => drawOrder(a) - drawOrder(b))
+      .map((o) => ({ id: o.id, pts: toPoints(o), fill: fillOf(o), outline: o.type === "outline", sky: !!o.openToSky }));
+    return { viewBox: `${minX - pad} ${minY - pad} ${vw} ${vh}`, shapes, markerScale };
+  }, [props.objects]);
   return (
     <section
       aria-label="First-person block builder"
       className="fixed inset-0 z-50 bg-slate-900 text-white"
     >
       <div ref={host} className="absolute inset-0" />
-      <div className="absolute inset-x-3 top-3 flex flex-wrap items-center gap-2">
+      <div className="pointer-events-auto absolute bottom-28 right-3 z-20 sm:bottom-24 xl:bottom-3 flex flex-col items-end gap-1">
+        {showMinimap ? (
+          <div className="overflow-hidden rounded-xl border border-white/20 bg-slate-950/85 shadow-2xl backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 px-2.5 py-1 text-[11px] font-medium text-slate-200">
+              <span>{props.floor.name}</span>
+              <span ref={minimapCoordRef} className="font-mono text-[10px] text-slate-400">
+                0.0, 0.0 m
+              </span>
+              <button
+                type="button"
+                aria-label="Hide minimap"
+                onClick={() => setShowMinimap(false)}
+                className="rounded px-1 text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                ×
+              </button>
+            </div>
+            <svg
+              viewBox={minimap.viewBox}
+              className="mx-auto block h-36 w-36 sm:h-40 sm:w-40 lg:h-52 lg:w-52"
+              role="img"
+              aria-label={`2D minimap of ${props.floor.name} showing your position`}
+            >
+              {minimap.shapes.map((s) => (
+                <polygon
+                  key={s.id}
+                  points={s.pts}
+                  fill={s.fill}
+                  stroke={s.outline ? "#94a3b8" : s.sky ? "#4ade80" : "#0f172a"}
+                  strokeWidth={s.outline ? 0.55 : 0.35}
+                />
+              ))}
+              {props.routeLegs?.map((leg, i) => (
+                <g key={i} fill="none" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points={leg.points.join(" ")} stroke="#072037" strokeWidth={2.3} />
+                  <polyline points={leg.points.join(" ")} stroke="#5fffe6" strokeWidth={1.25} />
+                  {leg.points.length > 0 && <circle cx={leg.points.at(-1)![0]} cy={leg.points.at(-1)![1]}
+                    r={1.8} fill="#ff6c60" stroke="white" strokeWidth={.55} />}
+                </g>
+              ))}
+              <g ref={minimapPlayerRef}>
+                <polygon
+                  points={`0,0 ${minimap.markerScale * 4.2},${-minimap.markerScale * 2.1} ${minimap.markerScale * 4.2},${minimap.markerScale * 2.1}`}
+                  fill="rgba(56, 189, 248, 0.34)"
+                />
+                <circle
+                  cx={0}
+                  cy={0}
+                  r={minimap.markerScale * 0.95}
+                  fill="#facc15"
+                  stroke="#0f172a"
+                  strokeWidth={minimap.markerScale * 0.32}
+                />
+                <line
+                  x1={0}
+                  y1={0}
+                  x2={minimap.markerScale * 2.4}
+                  y2={0}
+                  stroke="#facc15"
+                  strokeWidth={minimap.markerScale * 0.38}
+                  strokeLinecap="round"
+                />
+              </g>
+            </svg>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="rounded-lg border border-white/25 bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-white shadow-lg hover:bg-slate-700"
+            onClick={() => setShowMinimap(true)}
+          >
+            Show 2D map
+          </button>
+        )}
+      </div>
+      <div className="absolute inset-x-3 top-3 flex max-h-[38dvh] flex-wrap items-center gap-2 overflow-y-auto">
         <button className={button} onClick={props.onExit}>
           {props.readOnly ? "Back to student map" : "Back to map editor"}
         </button>
         <select
           className={button}
           aria-label="Building floor"
+          disabled={overview}
           value={props.floor.id}
           onChange={(e) => { if (e.target.value !== props.floor.id) props.onFloor(e.target.value); }}
         >
@@ -2213,7 +2666,7 @@ export default function BlockBuilder(props: Props) {
               ["Lower", "KeyC"],
             ].filter(([, key]) => overview || !props.walkMode || !["Space", "KeyC"].includes(key)).map(([label, key]) => (
               <button
-                className={button + " touch-none"}
+                className={button + " touch-none min-h-11 min-w-11"}
                 key={key}
                 onPointerDown={(e) => {
                   e.currentTarget.setPointerCapture(e.pointerId);
@@ -2359,10 +2812,10 @@ export default function BlockBuilder(props: Props) {
             )}
           </div>
         )}
-        <p className="rounded bg-slate-950/80 px-3 py-1 text-center text-xs">
-          {locked ? "Esc releases mouse" : "Click to capture mouse or drag to look"} · WASD move ·
+        <p className="hidden max-w-xl rounded bg-slate-950/80 px-3 py-1 text-center text-xs sm:block">
+          {locked ? "Esc releases mouse" : "Click to capture mouse or drag to look"} · WASD move ·{" "}
           {props.walkMode && !overview ? "Follow the stairs to change floors or choose a stop inside a lift."
-            : "Space / C fly ? Shift sprint"}
+            : "Space / C fly · Shift sprint"}
           {!props.readOnly && !props.walkMode && !overview && " | Left click or E to place | Right click or X to break | R rotate | T span | P paint"}
         </p>
       </div>

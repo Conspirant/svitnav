@@ -1,5 +1,7 @@
+import { addTrees } from "./campus-trees";
+import { landingDepth } from "@/lib/map/stairs";
 import { slabShapes } from "./slab-shapes";
-import { CLEAR_HEIGHT, entranceFacade, isCampusOffice } from "@/lib/map/entrance-facade";
+import { CLEAR_HEIGHT, entranceFacade, isCampusOffice, STOREY_HEIGHT } from "@/lib/map/entrance-facade";
 import type { Floor } from "@/lib/map/types";
 import { wallDoorOpening } from "./door-opening";
 import * as T from "three";
@@ -146,7 +148,10 @@ export function roomShell(room: MapObject, objects: MapObject[], wallTexture?: T
         [room.x + room.w, room.y + room.h],
         [room.x, room.y + room.h],
       ];
-  const wallHeight = room.explicitWindows ? CLEAR_HEIGHT : 3;
+  const isCampusFloor = objects.some((o) => o.floorId === room.floorId && o.openToSky);
+  // Extend campus walls through the 0.25m slab band (CLEAR_HEIGHT..STOREY_HEIGHT) so zero gap
+  // ever shows along courtyard voids or stairwells between floors.
+  const wallHeight = isCampusFloor ? STOREY_HEIGHT : room.explicitWindows ? CLEAR_HEIGHT : 3;
   const fixtures = objects.filter(
     (o) =>
       o.floorId === room.floorId &&
@@ -249,6 +254,7 @@ export function roomShell(room: MapObject, objects: MapObject[], wallTexture?: T
           const sill = o.windowSill ?? 0.95;
           const top = sill + (o.blockHeight ?? 1.1);
           const width = window.end - window.start, mid = (window.end + window.start) / 2;
+          if (sill >= .14 && top < wallHeight - .075) trimPanel(width, mid);
           if (sill > 0) edge.add(box(width, sill, 0.12, "#e6dfd3", mid, sill / 2, 0));
           if (top < wallHeight) edge.add(box(width, wallHeight - top, 0.12, "#e6dfd3", mid, (wallHeight + top) / 2, 0));
         }
@@ -266,14 +272,19 @@ export function roomShell(room: MapObject, objects: MapObject[], wallTexture?: T
       i === pts.length - 2
     )
       gaps.push({ start: Math.max(0, length / 2 - 0.6), end: Math.min(length, length / 2 + 0.6) });
+    function trimPanel(span: number, mid: number) {
+      // The campus uses a continuous painted dado. Raised strips expose cut ends at atriums.
+      if (isCampusFloor) return;
+      edge.add(box(span, 0.095, 0.128, "#777c78", mid, 0.0475, 0));
+      edge.add(box(span, 0.035, 0.125, "#a39e92", mid, 0.115, 0));
+      edge.add(box(span, 0.075, 0.128, "#d8d1c4", mid, wallHeight - 0.0375, 0));
+    }
     function panel(start: number, end: number) {
       const span = end - start,
         mid = (start + end) / 2,
         height = wallHeight;
       if (span < 0.001) return;
-      edge.add(box(span, 0.095, 0.145, "#777c78", mid, 0.0475, 0));
-      edge.add(box(span, 0.035, 0.139, "#a39e92", mid, 0.115, 0));
-      edge.add(box(span, 0.075, 0.142, "#d8d1c4", mid, height - 0.0375, 0));
+      trimPanel(span, mid);
       if (room.explicitWindows || span < 3 || room.type === "restroom" || office) {
         edge.add(box(span, height, 0.12, "#e6dfd3", mid, height / 2, 0));
         return;
@@ -316,12 +327,88 @@ export function roomShell(room: MapObject, objects: MapObject[], wallTexture?: T
 
 const ROOF_AREAS = new Set(["room", "lab", "restroom", "corridor", "lobby", "entrance"]);
 
+/** Builds flush recessed square LED panel lights across indoor spaces as two InstancedMeshes (2 draw calls). */
+function addSquareCeilingLights(group: T.Group, objects: MapObject[], ceilingY: number, atrium: MapObject[] = []) {
+  const openings = objects.filter((o) => !o.block && (o.openToSky || o.type === "stairs"));
+  openings.push(...atrium);
+  const lightMatrices: { housing: T.Matrix4; diffuser: T.Matrix4 }[] = [];
+  const pose = new T.Object3D();
+  const seen = new Set<string>();
+  const pushLight = (x: number, z: number, w: number, d: number) => {
+    if (openings.some((s) => containsPoint(s, x, z))) return;
+    const key = `${Math.round(x * 2)}:${Math.round(z * 2)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    pose.position.set(x, ceilingY - 0.018, z);
+    pose.scale.set(w, 0.036, d);
+    pose.updateMatrix();
+    const housing = pose.matrix.clone();
+    pose.position.set(x, ceilingY - 0.039, z);
+    pose.scale.set(Math.max(0.1, w - 0.075), 0.012, Math.max(0.1, d - 0.075));
+    pose.updateMatrix();
+    lightMatrices.push({ housing, diffuser: pose.matrix.clone() });
+  };
+  for (const area of objects.filter(
+    (o) => !o.block && !o.openToSky && ["corridor", "lobby", "entrance", "room", "lab", "restroom"].includes(o.type),
+  )) {
+    const step = area.type === "corridor" || area.type === "lobby" || area.type === "entrance" ? 3.8 : 4.4;
+    const cols = Math.min(18, Math.max(1, Math.round(area.w / step)));
+    const rows = Math.min(18, Math.max(1, Math.round(area.h / step)));
+    for (let ix = 0; ix < cols; ix++) {
+      for (let iz = 0; iz < rows; iz++) {
+        const x = area.x + ((ix + 0.5) * area.w) / cols;
+        const z = area.y + ((iz + 0.5) * area.h) / rows;
+        if (containsPoint(area, x, z)) pushLight(x, z, 0.68, 0.68);
+      }
+    }
+  }
+  if (!lightMatrices.length) return;
+  const unitBox = new T.BoxGeometry(1, 1, 1);
+  const housings = new T.InstancedMesh(
+    unitBox,
+    new T.MeshStandardMaterial({ color: "#b6bcc0", roughness: 0.35, metalness: 0.45 }),
+    lightMatrices.length,
+  );
+  housings.name = "Ceiling light housings";
+  housings.userData["skipShadow"] = true;
+  housings.castShadow = false;
+  housings.receiveShadow = false;
+  const diffusers = new T.InstancedMesh(
+    unitBox,
+    new T.MeshBasicMaterial({ color: "#fffdf6" }),
+    lightMatrices.length,
+  );
+  diffusers.name = "Ceiling light panels";
+  diffusers.userData["skipCampusPbr"] = true;
+  diffusers.userData["skipShadow"] = true;
+  diffusers.castShadow = false;
+  diffusers.receiveShadow = false;
+  lightMatrices.forEach((m, idx) => {
+    housings.setMatrixAt(idx, m.housing);
+    diffusers.setMatrixAt(idx, m.diffuser);
+  });
+  housings.instanceMatrix.needsUpdate = true;
+  diffusers.instanceMatrix.needsUpdate = true;
+  housings.computeBoundingSphere();
+  diffusers.computeBoundingSphere();
+  group.add(housings, diffusers);
+}
+
 /** 3D-only roof slabs covering outlines and enclosed floor areas at ceiling height. */
 export function floorRoof(objects: MapObject[], entrance?: MapObject, floors: Floor[] = [], top = false) {
   const group = new T.Group();
   const campusOutline = objects.some(o => o.openToSky) && objects.find(o => o.type === "outline");
   if (campusOutline) {
-    const openings = objects.filter(o => o.openToSky || (!top && o.type === "stairs" && o.connector));
+    // Cut out the triangular Main Entrance foyer ONLY on Ground floor so the 1st floor
+    // opens into a double-height atrium while the 2nd floor slab stays solid overhead.
+    const groundAtrium = entrance && (entrance.points?.length ?? 0) === 3 &&
+      objects.some((o) => o.id === entrance.id)
+      ? [entrance]
+      : [];
+    const openings = [
+      ...objects.filter(o => o.openToSky || (!top && o.type === "stairs" && o.connector)),
+      ...groundAtrium,
+    ];
     const slab = new T.Mesh(
       new T.ExtrudeGeometry(slabShapes(campusOutline, openings), { depth: .25, bevelEnabled: false }),
       new T.MeshStandardMaterial({ color: "#e0d8c8", roughness: .88 }),
@@ -331,6 +418,7 @@ export function floorRoof(objects: MapObject[], entrance?: MapObject, floors: Fl
     slab.position.y = CLEAR_HEIGHT;
     slab.castShadow = slab.receiveShadow = true;
     group.add(slab);
+    addSquareCeilingLights(group, objects, CLEAR_HEIGHT, groundAtrium);
     return group;
   }
   const atrium = entrance && entranceFacade(entrance, floors);
@@ -472,7 +560,7 @@ export function stairModel(width: number, depth: number, rise: number, base: num
       const z = zStart + dz * progress;
       group.add(box(0.035, 0.88, 0.035, "#465250", x, y + 0.44, z));
     }
-    const len = Math.hypot(dz, dy);
+    const len = Math.hypot(dz, yEnd - firstY);
     const rail = box(0.055, 0.05, len, "#3d4a49", x, 0.88 + (firstY + yEnd) / 2, (zStart + zEnd) / 2);
     rail.rotation.x = -Math.atan2(yEnd - firstY, dz);
     group.add(rail);
@@ -481,7 +569,7 @@ export function stairModel(width: number, depth: number, rise: number, base: num
   if (span >= 2.0 && run >= 2.8) {
     // Switchback (dog-leg) staircase: lower flight -> mid-landing platform turn -> upper flight.
     const midRise = rise / 2;
-    const landingD = landing > 0 ? Math.min(run * 0.45, landing) : Math.max(1.2, Math.min(run * 0.34, 2.8));
+    const landingD = landingDepth(run, landing);
     const climb = run - landingD;
     const gap = Math.min(0.24, span * 0.04);
     const flightW = (span - gap) / 2;
@@ -587,7 +675,12 @@ export function tracedStairs(stair: MapObject, rise: number) {
       const offset = ((reversed ? flight.steps - i - 1 : i) + .5) * run;
       const x = flight.x - stair.x - stair.w / 2 + (across ? offset : flight.w / 2 + shiftX);
       const z = flight.y - stair.y - stair.h / 2 + (across ? flight.h / 2 + shiftZ : offset);
-      group.add(box(stepW, .17, stepD, "#c2bdb2", x, (++riser / steps) * rise - .085, z));
+      const top = (++riser / steps) * rise;
+      const thickness = rise / steps + .08;
+      group.add(box(stepW, thickness, stepD, "#c2bdb2", x, top - thickness / 2, z));
+      const edge = (reversed ? 1 : -1) * (run / 2 - .026);
+      group.add(box(across ? .052 : stepW, .012, across ? stepD : .052, "#465250",
+        x + (across ? edge : 0), top + .006, z + (across ? 0 : edge)));
     }
     const turn = index < flights.length - 1;
     const side = flights[1];
@@ -636,6 +729,12 @@ export function tracedStairs(stair: MapObject, rise: number) {
         rail.rotation.x = reversed ? pitch : -pitch;
       }
       group.add(rail);
+      for (let i = 0; i < flight.steps; i += 2) {
+        const offset = ((i + .5) / flight.steps - .5) * spanLen * (reversed ? -1 : 1);
+        const top = startY + dy * (i + .5) / flight.steps + .92;
+        group.add(box(.035, .92, .035, "#465250", rail.position.x + (across ? offset : 0),
+          top - .46, rail.position.z + (across ? 0 : offset)));
+      }
     }
   }
   return group;
@@ -656,7 +755,8 @@ export function campusLift(lift: MapObject) {
     group.add(box(lift.w + .02, height, .18, shaftPlaster, centerX - .01, height / 2, centerZ + sign * (lift.h / 2 + .01)));
     // Dark steel frame + brushed aluminum doors ONLY on the front elevator entrance face.
     group.add(box(.16, height, (lift.h - width) / 2, frame, front + .02, height / 2, centerZ + sign * (lift.h + width) / 4));
-    group.add(box(.13, 2.18, width / 2 - .025, "#abb9c0", front + .065, 1.09, centerZ + sign * width / 4));
+    // Recess the panels to leave a usable lift doorway.
+    group.add(box(.13, 2.18, .16, "#abb9c0", front + .065, 1.09, centerZ + sign * (width / 2 - .08)));
   }
   group.add(box(.16, height - 2.18, width, frame, front + .02, (height + 2.18) / 2, centerZ));
   group.add(box(.045, .15, .38, "#263941", front + .12, 2.42, centerZ));
@@ -670,10 +770,18 @@ export function campusStairWalls(stair: MapObject, level = 0) {
   const wall = (width:number, depth:number, cx:number, cz:number, height=3.55, color="#ddd6c8") =>
     group.add(box(width,height,depth,color,cx,height/2,cz));
   if (connector === "S-CENTER") {
-    // Solid west wall spanning flush across the parapet edge so zero sliver pokes into the stairwell.
-    wall(.22, h + .08, x - .04, y + h / 2);
+    // Solid west wall spanning flush across the parapet edge and through the floor slab above.
+    const towerH = STOREY_HEIGHT;
+    wall(.22, h + .08, x - .04, y + h / 2, towerH);
+    const entry = stair.stairFlights?.[0];
+    if (level >= 2 && entry) {
+      // At the top only the north landing has a flight. Guard the exposed east edge.
+      const cx = entry.x + entry.w - .085, cz = entry.y + entry.h / 2;
+      wall(.17, entry.h, cx, cz, 1.06, "#b7a58e");
+      group.add(box(.23, .075, entry.h, "#586661", cx, 1.0975, cz));
+    }
   } else if (connector === "S-SOUTH") {
-    if (level > 0) {
+    if (level >= 2) {
       // For direction="north" (rotation.y = PI), upper flight lands on world +x half (x+w/2..x+w).
       // Guard closes ONLY the drop-off half (world -x: x..x+w/2).
       const guardW = w * .52;
@@ -683,12 +791,12 @@ export function campusStairWalls(stair: MapObject, level = 0) {
       group.add(box(guardW + .04, .075, .23, "#586661", gcx, 1.0975, gz));
     }
     // Enclose the 3 exposed courtyard sides across ALL 3 levels so the tower locks flush into the roof cap above!
-    const towerH = level < 2 ? 3.8 : 3.55;
+    const towerH = STOREY_HEIGHT;
     wall(.18, h, x - .09, y + h / 2, towerH, "#e6dfd3");
     wall(.18, h, x + w + .09, y + h / 2, towerH, "#e6dfd3");
     wall(w + .36, .18, x + w / 2, y - .09, towerH, "#e6dfd3");
   } else if (connector === "S-EAST") {
-    if (level > 0) {
+    if (level >= 2) {
       // For direction="west" (rotation.y = -PI/2), local rightX < 0 maps to world -z (y..y+h/2)!
       // Upper flight lands on world -z half (KEEP OPEN); guard closes world +z drop-off half (y+h/2..y+h).
       const guardD = h * .52;
@@ -698,7 +806,7 @@ export function campusStairWalls(stair: MapObject, level = 0) {
       group.add(box(.23, .075, guardD + .04, "#586661", gx, 1.0975, gcz));
     }
     // Enclose the 3 exposed courtyard sides across ALL 3 levels so the tower locks flush into the roof cap above!
-    const towerH = level < 2 ? 3.8 : 3.55;
+    const towerH = STOREY_HEIGHT;
     wall(w, .18, x + w / 2, y - .09, towerH, "#e6dfd3");
     wall(w, .18, x + w / 2, y + h + .09, towerH, "#e6dfd3");
     wall(.18, h + .36, x - .09, y + h / 2, towerH, "#e6dfd3");
@@ -706,7 +814,7 @@ export function campusStairWalls(stair: MapObject, level = 0) {
   return group;
 }
 
-export function courtyardGarden(court: MapObject) {
+export function courtyardGarden(court: MapObject, canopy?: T.Texture) {
   const garden = new T.Group();
   const points = court.points ?? [[court.x,court.y],[court.x+court.w,court.y],
     [court.x+court.w,court.y+court.h],[court.x,court.y+court.h]];
@@ -737,6 +845,17 @@ export function courtyardGarden(court: MapObject) {
     garden.add(walk);
   }
   const count = Math.max(1, Math.floor(longLen / 5));
+  if (canopy) {
+    const plants = [];
+    for (let i=0;i<count;i++) {
+      const offset = shortLen >= 6 ? (i%2 ? 1.65 : -1.65) : 0;
+      const x = court.x + court.w * (across ? (i+.5)/count : .5) + (across ? 0 : offset);
+      const y = court.y + court.h * (across ? .5 : (i+.5)/count) + (across ? offset : 0);
+      if (containsPoint(court,x,y)) plants.push({id:court.id,x:x-1.28,y:y-1.28,w:2.56,h:2.56});
+    }
+    addTrees(garden,plants,canopy);
+    return garden;
+  }
   const trunks = new T.InstancedMesh(new T.CylinderGeometry(.08, .13, .95, 6), boxMaterial("#63462d", false), count);
   const canopyGeo = new T.IcosahedronGeometry(.82, 1);
   const cPos = canopyGeo.attributes["position"];
@@ -814,7 +933,23 @@ export function courtyardGarden(court: MapObject) {
 /** Guard exposed corridor edges without closing doors, landings, or the courtyard. */
 export function courtyardParapets(objects: MapObject[], level: number) {
   const group = new T.Group();
+  // Build the rectangular courtyard as a continuous frame instead of sampling
+  // the much longer surrounding corridors, which left gaps at their intersections.
   const voids = objects.filter(o => o.openToSky);
+  const corner = voids.find(o => !o.points && o.x === 11.895 && o.y === 11.895 && o.w === 11.065 && o.h === 11.203);
+  if (corner) {
+    const {x,y,w,h} = corner;
+    const height = level === 0 ? .48 : 1.06;
+    for (const [thickness, rise, center, color] of [
+      [.17, height, height/2, "#b7a58e"], [.23, .075, height+.0375, "#586661"],
+    ] as const) {
+      for (const sign of [-1,1]) {
+        group.add(box(w+2*thickness,rise,thickness,color,x+w/2,center,y+h/2+sign*(h+thickness)/2));
+        group.add(box(thickness,rise,h,color,x+w/2+sign*(w+thickness)/2,center,y+h/2));
+      }
+    }
+    voids.splice(voids.indexOf(corner),1);
+  }
   if (!voids.length) return group;
   const corridors = objects.filter(o => o.type === "corridor" || o.type === "lobby");
   const adjoining = objects.filter(o =>
@@ -871,8 +1006,8 @@ export function courtyardParapets(objects: MapObject[], level: number) {
 export function stairThreshold(stair: MapObject) {
   const {x,y,w,h,connector} = stair;
   // Meet the existing corridor flush at the common entry/landing end of every staircase.
-  if (connector === "S-SOUTH") return box(w + .16, .25, .64, "#a69e90", x + w / 2, -.125, y + h - .12);
-  if (connector === "S-EAST") return box(.64, .25, h + .16, "#a69e90", x + w - .12, -.125, y + h / 2);
-  if (connector === "S-CENTER") return box(.34, .25, h * .45, "#a69e90", x + w + .12, -.125, y + h * .5);
+  if (connector === "S-SOUTH") return box(w, .25, .12, "#a69e90", x + w / 2, -.126, y + h + .06);
+  if (connector === "S-EAST") return box(.12, .25, h, "#a69e90", x + w + .06, -.126, y + h / 2);
+  if (connector === "S-CENTER") return box(2.49, .25, .18, "#a69e90", x + 1.245, -.126, y - .09);
   return undefined;
 }

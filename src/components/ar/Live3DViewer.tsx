@@ -1,3 +1,4 @@
+import { STOREY_HEIGHT } from "@/lib/map/entrance-facade";
 import { useEffect, useRef, useState } from "react";
 import { Download, RotateCw } from "lucide-react";
 import type { MapDoc, MapObject } from "@/lib/map/types";
@@ -6,6 +7,7 @@ import type { ArPose } from "@/lib/ar/types";
 interface Live3DViewerProps {
   doc: MapDoc;
   pose: ArPose;
+  activeFloorId?: string;
 }
 
 interface Vec3 {
@@ -23,7 +25,7 @@ interface WallQuad {
   alpha: number;
 }
 
-const FLOOR_HEIGHT_M = 3.5;
+const FLOOR_HEIGHT_M = STOREY_HEIGHT;
 const DOOR_HEIGHT_M = 2.1;
 
 const TYPE_STYLE: Record<string, { color: string; height: number; alpha: number }> = {
@@ -33,8 +35,8 @@ const TYPE_STYLE: Record<string, { color: string; height: number; alpha: number 
   lab: { color: "#818cf8", height: 2.8, alpha: 0.32 },
   restroom: { color: "#f472b6", height: 2.6, alpha: 0.35 },
   door: { color: "#fbbf24", height: DOOR_HEIGHT_M, alpha: 0.72 },
-  stairs: { color: "#34d399", height: 3.5, alpha: 0.6 },
-  elevator: { color: "#2dd4bf", height: 3.5, alpha: 0.65 },
+  stairs: { color: "#34d399", height: STOREY_HEIGHT, alpha: 0.6 },
+  elevator: { color: "#2dd4bf", height: STOREY_HEIGHT, alpha: 0.65 },
   entrance: { color: "#fb923c", height: 2.6, alpha: 0.55 },
   poi: { color: "#facc15", height: 1.2, alpha: 0.9 },
 };
@@ -181,12 +183,81 @@ export function exportMapDocToObj(doc: MapDoc): string {
   return lines.join("\n");
 }
 
-export function Live3DViewer({ doc, pose }: Live3DViewerProps) {
+export function Live3DViewer({ doc, pose, activeFloorId }: Live3DViewerProps) {
+  const floor = doc.floors.find(f => f.id === activeFloorId) ?? doc.floors[0];
+  const [fallback, setFallback] = useState(false);
+  const campus = !fallback && doc.objects.some(o => o.floorId === floor?.id && o.type === "outline" && o.points?.length === 7)
+    && doc.objects.some(o => o.floorId === floor?.id && o.connector === "S-CENTER");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [orbit, setOrbit] = useState({ yaw: 0.7, pitch: 0.55, zoom: 18 });
   const dragRef = useRef<{ x: number; y: number } | null>(null);
 
+  const draw = useRef<() => void>(() => {});
+  const view = useRef({pose, orbit});
+  view.current = {pose, orbit};
   useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !campus || !floor) return;
+    let cancelled = false;
+    let release: (() => void) | undefined;
+    void Promise.all([import("three"), import("../map/campus-model")]).then(([T, {buildStorey}]) => {
+      if (cancelled) return;
+      const scene = new T.Scene();
+      scene.background = new T.Color("#142131");
+      const storey = buildStorey(doc.objects.filter(o => o.floorId === floor.id), floor.level, undefined, {
+        includeRoof: false,
+        atrium: floor.level === 1 ? doc.objects.find(o => o.type === "entrance" && o.points?.length === 3) : undefined,
+      });
+      scene.add(storey, new T.HemisphereLight(0xffffff, 0xe0d6c1, 2));
+      const sun = new T.DirectionalLight(0xfff1dc, 1.7);
+      sun.position.set(8,15,4);
+      scene.add(sun);
+      const marker = new T.Group();
+      const paint = new T.MeshBasicMaterial({ color: "#22d3ee", depthTest: false });
+      const pin = new T.Mesh(new T.ConeGeometry(.52, 1.7, 12), paint);
+      pin.rotation.z = -Math.PI / 2;
+      pin.renderOrder = 100;
+      marker.add(pin);
+      scene.add(marker);
+      const renderer = new T.WebGLRenderer({ canvas, antialias: true });
+      const camera = new T.OrthographicCamera(-1,1,1,-1,.1,500);
+      const resize = new ResizeObserver(() => {
+        renderer.setSize(canvas.clientWidth,canvas.clientHeight,false);
+        draw.current();
+      });
+      release = () => {
+        resize.disconnect();
+        draw.current = () => {};
+        scene.traverse(node => {
+          if (!(node instanceof T.Mesh)) return;
+          if (node instanceof T.InstancedMesh) node.dispose();
+          if (!node.geometry.userData["shared"]) node.geometry.dispose();
+          if (!node.material.userData["shared"]) node.material.dispose();
+        });
+        renderer.dispose();
+      };
+      draw.current = () => {
+        const { pose: p, orbit: {yaw,pitch,zoom} } = view.current;
+        camera.right = Math.max(1,canvas.clientWidth) / (2 * zoom);
+        camera.left = -camera.right;
+        camera.top = Math.max(1,canvas.clientHeight) / (2 * zoom);
+        camera.bottom = -camera.top;
+        camera.updateProjectionMatrix();
+        const distance = 200 * Math.cos(pitch);
+        camera.position.set(p.x + Math.sin(yaw)*distance, 200*Math.sin(pitch), p.y + Math.cos(yaw)*distance);
+        camera.lookAt(p.x,0,p.y);
+        marker.position.set(p.x,1.5,p.y);
+        marker.rotation.y = -p.yaw;
+        renderer.render(scene,camera);
+      };
+      resize.observe(canvas);
+      draw.current();
+    }).catch(() => { if (!cancelled) setFallback(true); });
+    return () => { cancelled = true; release?.(); };
+  }, [campus, doc, floor]);
+
+  useEffect(() => {
+    if (campus) { draw.current(); return; }
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -316,7 +387,7 @@ export function Live3DViewer({ doc, pose }: Live3DViewerProps) {
     ctx.beginPath();
     ctx.arc(camPt.x, camPt.y, 5, 0, Math.PI * 2);
     ctx.fill();
-  }, [doc, pose, orbit]);
+  }, [campus, doc, pose, orbit]);
 
   const handleDownloadObj = () => {
     const objText = exportMapDocToObj(doc);
@@ -332,6 +403,7 @@ export function Live3DViewer({ doc, pose }: Live3DViewerProps) {
   return (
     <div className="relative h-full w-full bg-slate-950">
       <canvas
+        key={campus ? "campus" : "trace"}
         ref={canvasRef}
         className="h-full w-full touch-none cursor-grab active:cursor-grabbing"
         onPointerDown={(e) => {

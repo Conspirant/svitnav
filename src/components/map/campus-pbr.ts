@@ -1,3 +1,5 @@
+import type { campusScans } from "./campus-scans";
+import { STOREY_HEIGHT } from "@/lib/map/entrance-facade";
 import * as T from "three";
 
 export type LightingMood = "day" | "golden" | "night";
@@ -11,6 +13,7 @@ export interface CampusMaterialMaps {
 }
 
 export interface CampusTextureSet {
+  scans?: ReturnType<typeof campusScans>;
   stucco: CampusMaterialMaps;
   terracotta: CampusMaterialMaps;
   asphalt: CampusMaterialMaps;
@@ -434,8 +437,59 @@ function buildContactAoTexture(): T.CanvasTexture {
   return tex;
 }
 
+let cachedCampusCanvases: {
+  stucco: CampusMaterialMaps;
+  terracotta: CampusMaterialMaps;
+  asphalt: CampusMaterialMaps;
+  grass: CampusMaterialMaps;
+  playground: CampusMaterialMaps;
+  paver: CampusMaterialMaps;
+  roof: CampusMaterialMaps;
+  court: CampusMaterialMaps;
+  terrazzo: CampusMaterialMaps;
+  contactAo: HTMLCanvasElement;
+} | null = null;
+
+function wrapCachedMaps(src: CampusMaterialMaps, aniso: number): CampusMaterialMaps {
+  return {
+    map: configureTex(src.map.image as HTMLCanvasElement, aniso, true),
+    normalMap: configureTex(src.normalMap.image as HTMLCanvasElement, aniso, false),
+    roughnessMap: configureTex(src.roughnessMap.image as HTMLCanvasElement, aniso, false),
+    aoMap: configureTex(src.aoMap.image as HTMLCanvasElement, aniso, false, true),
+  };
+}
+
 export function createCampusTextures(renderer: T.WebGLRenderer): CampusTextureSet {
   const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  if (cachedCampusCanvases) {
+    const c = cachedCampusCanvases;
+    const stucco = wrapCachedMaps(c.stucco, aniso);
+    const terracotta = wrapCachedMaps(c.terracotta, aniso);
+    const asphalt = wrapCachedMaps(c.asphalt, aniso);
+    const grass = wrapCachedMaps(c.grass, aniso);
+    const playground = wrapCachedMaps(c.playground, aniso);
+    const paver = wrapCachedMaps(c.paver, aniso);
+    const roof = wrapCachedMaps(c.roof, aniso);
+    const court = wrapCachedMaps(c.court, aniso);
+    const terrazzo = wrapCachedMaps(c.terrazzo, aniso);
+    const contactAo = new T.CanvasTexture(c.contactAo);
+    contactAo.colorSpace = T.SRGBColorSpace;
+    contactAo.userData["shared"] = true;
+    contactAo.needsUpdate = true;
+    const sets = [stucco, terracotta, asphalt, grass, playground, paver, roof, court, terrazzo];
+    return {
+      stucco, terracotta, asphalt, grass, playground, paver, roof, court, terrazzo, contactAo,
+      dispose() {
+        for (const s of sets) {
+          s.map.dispose();
+          s.normalMap.dispose();
+          s.roughnessMap.dispose();
+          s.aoMap.dispose();
+        }
+        contactAo.dispose();
+      },
+    };
+  }
   const sz = 256;
   const msz = 128;
 
@@ -600,6 +654,19 @@ export function createCampusTextures(renderer: T.WebGLRenderer): CampusTextureSe
   const terrazzo = buildTerrazzoMaps(sz, aniso);
 
   const contactAo = buildContactAoTexture();
+  // Cache raw canvases once per session so switching between 3D view & Builder is instant.
+  cachedCampusCanvases = {
+    stucco,
+    terracotta,
+    asphalt,
+    grass,
+    playground,
+    paver,
+    roof,
+    court,
+    terrazzo,
+    contactAo: contactAo.image as HTMLCanvasElement,
+  };
   const sets = [stucco, terracotta, asphalt, grass, playground, paver, roof, court, terrazzo];
   return {
     stucco,
@@ -773,6 +840,7 @@ export interface ShaderLightingUniforms {
   uSssIntensity: { value: number };
   uFogHeightFalloff: { value: number };
   uFogBaseHeight: { value: number };
+  uFloorSpacing: { value: number };
 }
 
 export function createShaderLightingUniforms(mood: LightingMood): ShaderLightingUniforms {
@@ -786,6 +854,7 @@ export function createShaderLightingUniforms(mood: LightingMood): ShaderLighting
     uSssIntensity: { value: p.sssIntensity },
     uFogHeightFalloff: { value: p.fogHeightFalloff },
     uFogBaseHeight: { value: p.fogBaseHeight },
+    uFloorSpacing: { value: STOREY_HEIGHT },
   };
 }
 
@@ -797,7 +866,7 @@ export function createShaderLightingUniforms(mood: LightingMood): ShaderLighting
 function enhanceStandardShader(
   mat: T.MeshStandardMaterial,
   shared: ShaderLightingUniforms,
-  opts: { worldUv?: boolean; uvScale?: [number, number]; sss?: boolean; rimScale?: number },
+  opts: { finish?: "paint" | "corridor" | "slab" | "tile"; variation?: boolean; worldUv?: boolean; uvScale?: [number, number]; sss?: boolean; rimScale?: number },
 ) {
   const worldUv = opts.worldUv === true;
   const sss = opts.sss === true;
@@ -812,7 +881,7 @@ function enhanceStandardShader(
     : sss
       ? "svit-pbr-sss"
       : "svit-pbr-arch";
-  mat.customProgramCacheKey = () => key;
+  mat.customProgramCacheKey = () => key + (opts.variation ? "-ground" : "") + (opts.finish ?? "");
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms["uSunDir"] = shared.uSunDir;
@@ -824,6 +893,7 @@ function enhanceStandardShader(
     shader.uniforms["uSssIntensity"] = shared.uSssIntensity;
     shader.uniforms["uFogHeightFalloff"] = shared.uFogHeightFalloff;
     shader.uniforms["uFogBaseHeight"] = shared.uFogBaseHeight;
+    shader.uniforms["uFloorSpacing"] = shared.uFloorSpacing;
     if (worldUv) {
       shader.uniforms["uUvScale"] = { value: new T.Vector2(ux, uy) };
     }
@@ -889,6 +959,7 @@ function enhanceStandardShader(
       uniform float uSssIntensity;
       uniform float uFogHeightFalloff;
       uniform float uFogBaseHeight;
+      uniform float uFloorSpacing;
       varying vec3 vSvitWorldPos;
       ${
         worldUv
@@ -929,6 +1000,24 @@ function enhanceStandardShader(
             #ifdef DECODE_VIDEO_TEXTURE
               sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
             #endif
+            ${opts.variation ? `
+            // A second sample at an incommensurate scale breaks up long stretches of repeated turf and road.
+            vec2 patchUv = mat2(.8,.6,-.6,.8) * svitUv * .41;
+            vec3 patchColor = texture2D(map,patchUv).rgb;
+            float patchFactor = sin(patchUv.x * 2.1 + sin(patchUv.y*3.2)) * cos(patchUv.y * 1.7);
+            sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb,patchColor,.31 + .15*patchFactor) * (1.0 + .12*patchFactor);
+            ` : ""}
+            // Retain fine relief under fresh paint. Only the underside of a roof is painted.
+            ${opts.finish === "paint" || opts.finish === "corridor" ? "sampledDiffuseColor.rgb = mix(vec3(.84), sampledDiffuseColor.rgb, .12);" : ""}
+            ${opts.finish === "corridor" ? `
+            // Carry the painted dado across separate sill, jamb and wall meshes.
+            float wallY = mod(vSvitWorldPos.y + .01, uFloorSpacing) - .01;
+            float edge = max(.002, fwidth(vSvitWorldPos.y) * .5);
+            float upper = smoothstep(.96 - edge, .96 + edge, wallY);
+            diffuseColor.rgb = mix(vec3(.51, .148, .037), diffuseColor.rgb, upper);
+            ` : ""}
+            ${opts.finish === "slab" ? "if (svitWn.y < -.9) sampledDiffuseColor.rgb = mix(vec3(.62,.63,.65), sampledDiffuseColor.rgb, .08);" : ""}
+            ${opts.finish === "tile" ? "sampledDiffuseColor.rgb = mix(vec3(.21,.22,.24), sampledDiffuseColor.rgb, .58);" : ""}
             diffuseColor *= sampledDiffuseColor;
           #endif
           `,
@@ -940,6 +1029,7 @@ function enhanceStandardShader(
           #ifdef USE_ROUGHNESSMAP
             vec4 texelRoughness = texture2D( roughnessMap, svitUv );
             roughnessFactor *= texelRoughness.g;
+            ${opts.variation ? "roughnessFactor = max(roughnessFactor, 0.78);" : ""}
           #endif
           `,
         )
@@ -1036,16 +1126,25 @@ export interface LiveLightingHandles {
  * exact world-space meter-scale UV projection, foliage Subsurface Scattering, Fresnel Rim Lighting,
  * and height-aware Volumetric Fog without bloating the exported SVIT.glb image count.
  */
+const sigCacheByHandles = new WeakMap<LiveLightingHandles, Map<string, T.Material>>();
+
 export function applyCampusPbr(
   root: T.Object3D,
   textures: CampusTextureSet,
   handles: LiveLightingHandles,
+  sharedMaterialMap?: Map<T.Material, T.Material>,
 ) {
-  const materialMap = new Map<T.Material, T.Material>();
+  const materialMap = sharedMaterialMap ?? new Map<T.Material, T.Material>();
+  let matBySig = sigCacheByHandles.get(handles);
+  if (!matBySig) {
+    matBySig = new Map<string, T.Material>();
+    sigCacheByHandles.set(handles, matBySig);
+  }
 
   const cloneWithMaps = (
     src: T.MeshStandardMaterial,
     opts: {
+      variation?: boolean;
       maps?: CampusMaterialMaps;
       /** Physical tile size in meters [widthM, heightM] for world-space box projection. */
       tileMeters?: [number, number];
@@ -1063,8 +1162,22 @@ export function applyCampusPbr(
     const existing = materialMap.get(src);
     if (existing) return existing;
 
+    const [tw, th] = opts.tileMeters ?? [4, 4];
+    const canDedupe = !opts.glass && !opts.lamp && !src.map && (!src.emissiveIntensity || src.emissive.getHex() === 0) && !src.polygonOffset && src.depthWrite && !(src instanceof T.MeshPhysicalMaterial);
+    const sig = canDedupe
+      ? `${src.color.getHexString()}|${opts.roughness ?? src.roughness}|${opts.metalness ?? src.metalness}|${src.transparent ? 1 : 0}|${src.opacity}|${src.side}|${opts.maps ? `${tw}x${th}:${opts.normalScale ?? 0.25}:${opts.aoIntensity ?? 0.55}:${opts.maps.map.uuid}` : "n"}|${opts.sss ? 1 : 0}|${opts.rimScale ?? 0}|${opts.envMapIntensity ?? src.envMapIntensity}`
+      : "";
+    if (sig) {
+      const hit = matBySig.get(sig);
+      if (hit) {
+        materialMap.set(src, hit);
+        return hit;
+      }
+    }
+
     const cloned = src.clone();
-    cloned.userData["shared"] = false;
+    // Managed & disposed via handles.ownedMaterials so deduplicated materials are never freed early.
+    cloned.userData["shared"] = true;
 
     const hasMaps = Boolean(opts.maps);
     if (opts.maps) {
@@ -1083,16 +1196,18 @@ export function applyCampusPbr(
 
     if (opts.glass) {
       cloned.roughness = 0.08;
-      cloned.metalness = 0.32;
-      cloned.envMapIntensity = 1.45;
+      cloned.metalness = 0.52;
+      cloned.envMapIntensity = 1.9;
       handles.glassMaterials.add(cloned);
     }
     if (opts.lamp) {
       handles.lampMaterials.add(cloned);
     }
 
-    const [tw, th] = opts.tileMeters ?? [4, 4];
     enhanceStandardShader(cloned, handles.shaderUniforms, {
+      finish: !opts.maps ? undefined : opts.maps === textures.scans?.stucco ? (src.color.getHex() === 0xe6dfd3 ? "corridor" : "paint")
+        : opts.maps === textures.scans?.roof ? "slab" : opts.maps === textures.scans?.floor ? "tile" : undefined,
+      variation: opts.variation,
       worldUv: hasMaps,
       uvScale: [1 / tw, 1 / th],
       sss: opts.sss,
@@ -1101,6 +1216,7 @@ export function applyCampusPbr(
 
     handles.ownedMaterials.add(cloned);
     materialMap.set(src, cloned);
+    if (sig) matBySig.set(sig, cloned);
     return cloned;
   };
 
@@ -1161,6 +1277,39 @@ export function applyCampusPbr(
         rimScale: 1.25,
       });
       return;
+    }
+
+    const scans = textures.scans;
+    if (scans) {
+      // Scans contain their own albedo. A second coat of the editor's flat map colour
+      // would multiply away most of the lighting response.
+      const finish = (maps: CampusMaterialMaps, size: number, gain: number, tint: string,
+        relief: number, roughness: number, variation = false) => {
+        const mat = cloneWithMaps(obj.material, {
+          maps, tileMeters: [size,size], normalScale: relief, aoIntensity: 0,
+          roughness, metalness: 0, envMapIntensity: .65, rimScale: .07, variation,
+        }) as T.MeshStandardMaterial;
+        mat.color.set(tint).multiplyScalar(gain);
+        obj.material = mat;
+      };
+      if (hex === "#2c3742" || hex === "#333d47") return finish(scans.asphalt, 6, .85, "#eef4ff", .65, 1, true);
+      if (hex === "#dfd2b6") return finish(scans.grass, 11, .78, "#cad695", .5, 1, true);
+      if (["#38693b","#517847","#3e7040"].includes(hex)) return finish(scans.grass, 4, .85, "#b2e68d", .85, 1, true);
+      if (hex === "#d8b66f" || hex === "#e3c17a") return finish(scans.field, 7, 1.4, "#ffe3ba", .2, 1, true);
+      if (hex === "#d5cfc3" || hex === "#b7bec2") return finish(scans.paver, 2.6, 1.4, "#fff9f2", .72, .96);
+      if (hex === "#63462d") return finish(scans.bark, 1.45, .9, "#faefe3", .8, 1);
+      if (["#856047","#8c5132","#8c4a2d","#b07d4f"].includes(hex)) return finish(scans.wood, 1.8, 2.6, "#ffeedc", .25, .54);
+      if (obj.material.map === textures.terrazzo.map) return finish(scans.floor, 2.4, 3, "#edf5ff", .23, .65);
+      if (["#e0d8c8","#e6dfce","#8c877d","#a69e90","#9b9a91","#c2bdb2"].includes(hex))
+        return finish(scans.roof, 4, 1.6, "#f8faff", .2, 1);
+      if ((hex === "#e6c992" || hex === "#b7a58e") && !obj.material.map)
+        return finish(scans.stucco, 3.6, .92, hex, .14, .92);
+      if (hex === "#e6dfd3" && !obj.material.map)
+        return finish(scans.stucco, 3.6, .94, "#f5c895", .12, .87);
+      if (["#f3e4c9","#e8dac0","#ede4d3","#ddd6c8","#fff2da"].includes(hex) && !obj.material.map)
+        return finish(scans.stucco, 3.6, .86, "#f1d4a4", .12, .92);
+      if (["#ae6839","#d99b58","#c99c66","#e1ae76","#7f2c4a","#6b3c8a","#2b4a66","#48535d"].includes(hex))
+        return finish(scans.stucco, 3.6, 1.08, hex, .48, .95);
     }
 
     // Smooth dark asphalt roads (uniform 5m x 5m world tile, zero zebra stretching!)

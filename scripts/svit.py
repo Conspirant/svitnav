@@ -232,8 +232,8 @@ def trace_stairs(level):
     rect("elevator",*lift,"Main Lift")
     objects[-1]["connector"]="E1"
     passage((c,f,c+4,h))
-    for bounds,void,name,key,direction in [(south,south_void,"Block A stairs","S-SOUTH","south"),
-                                               (east,east_void,"Block C stairs","S-EAST","east")]:
+    for bounds,void,name,key,direction in [(south,south_void,"Block A stairs","S-SOUTH","north"),
+                                               (east,east_void,"Block C stairs","S-EAST","west")]:
         x,y,r,s=bounds
         u,v,w,z=void
         for box in [(u,v,w,y),(u,s,w,z),(u,y,x,s),(r,y,w,s)]:
@@ -390,6 +390,18 @@ for fid in ("e5ni5f8r", "ioq2c434", "hcpmi32m"):
                 o["x"], o["w"] = COURT_X0, round(SOUTH_X0 - COURT_X0, 3)
             else:
                 o["x"], o["w"] = SOUTH_X1, round(COURT_X1 - SOUTH_X1, 3)
+
+# Keep the shared west and north flights clear above the stationery store.
+for stair in list(objects):
+    if stair.get("connector") != "S-CENTER" or len(stair["stairFlights"]) != 3:
+        continue
+    landing_y = stair["stairFlights"][1]["y"]
+    objects.append(dict(id=stair["id"]+"-landing", floorId=stair["floorId"], type="corridor",
+                        name="", x=stair["x"], y=stair["y"], w=stair["w"], h=round(landing_y-stair["y"],3)))
+    stair["points"] = [[stair["x"], landing_y]] + stair["points"][3:]
+    stair["h"] = round(stair["y"]+stair["h"]-landing_y,3)
+    stair["y"] = landing_y
+    stair["stairFlights"] = stair["stairFlights"][:2]
 
 (out/"campus.json").write_text(json.dumps(dict(name="SVIT", floors=floors, objects=objects),
                                           indent=2)+"\n",encoding="utf8")

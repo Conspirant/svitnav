@@ -114,7 +114,12 @@ export function exteriorStorey(
     group.add(plinth);
   }
 
-  const openings = objects.filter(o => o.openToSky || (!top && o.type === "stairs" && o.connector));
+  // Cut out the triangular Main Entrance foyer on Ground floor ONLY (double-height atrium on 1st floor).
+  const groundAtrium = ground && entrance && (entrance.points?.length ?? 0) === 3 ? [entrance] : [];
+  const openings = [
+    ...objects.filter(o => o.openToSky || (!top && o.type === "stairs" && o.connector)),
+    ...groundAtrium,
+  ];
   const capShapes = openings.length ? slabShapes(footprint, openings) : footprintShape;
   const slabGeo = new T.ExtrudeGeometry(capShapes, { depth: SLAB_THICKNESS, bevelEnabled: false });
   slabGeo.computeVertexNormals();
@@ -198,8 +203,9 @@ export function exteriorStorey(
 
     // Horizontal architectural string courses & base/parapet trims (flush, zero gaps).
     box(length / 2, CLEAR_HEIGHT + SLAB_THICKNESS / 2, length + 0.16, SLAB_THICKNESS + 0.04, wallThickness + 0.08, "#d99b58");
+    box(length / 2, CLEAR_HEIGHT - .05, length + .08, .07, wallThickness+.16, "#8c877d");
     box(length / 2, 0.11, length + 0.1, 0.22, wallThickness + 0.04, "#c99c66");
-    if (ground) {
+    if (ground && !objects.some(o => o.openToSky)) {
       box(length / 2, 0.34, length + 0.08, 0.68, wallThickness + 0.06, "#ae6839");
     }
     if (top) {
@@ -228,28 +234,32 @@ export function exteriorStorey(
         const start = Math.max(cursor, gap.start);
         const width = gap.end - start;
         if (width <= 0) continue;
-        if (start > cursor) box((start + cursor) / 2, wallCenterY, start - cursor, STOREY_HEIGHT, wallThickness, "#e6dfd3");
+        if (start > cursor) {
+          box((start + cursor) / 2, wallCenterY, start - cursor, STOREY_HEIGHT, wallThickness, "#f3e4c9");
+          if (ground) box((start + cursor) / 2, .34, start - cursor, .68, wallThickness + .06, "#ae6839");
+        }
         const mid = (start + gap.end) / 2;
         if (gap.sill > 0) {
-          box(mid, gap.sill / 2, width, gap.sill, wallThickness, "#e6dfd3");
-          // Lightweight instanced window glazing & mullion visible even when deep interiors are culled
+          box(mid, gap.sill / 2, width, gap.sill, wallThickness, "#f3e4c9");
+          if (ground) box(mid, .34, width, .68, wallThickness+.06, "#ae6839");
+          // Recessed reveals, weather drip, projecting sunshade and slender outriggers.
+          box(mid, gap.head + .105, width+.44, .12, .81, "#ddd6c8", .29);
+          box(mid, gap.head + .06, width+.45, .07, .06, "#8c877d", .68);
+          for (const sign of [-1, 1]) {
+            box(mid + sign * (width/2+.025), (gap.head+gap.sill)/2, .09, gap.head-gap.sill+.08, .28, "#ddd6c8", .08);
+            box(mid + sign * (width/2-.09), gap.head-.03, .042, .15, .45, "#576b73", .29);
+          }
+          box(mid, gap.head-.23, width-.05, .034, .08, "#253c48", .11);
           const winH = Math.max(0.2, gap.head - gap.sill);
           box(mid, (gap.sill + gap.head) / 2, Math.max(0.1, width - 0.06), winH - 0.04, 0.04, "#4d8296");
-          box(mid, (gap.sill + gap.head) / 2, 0.055, winH, 0.08, "#a5ab9e");
-          box(mid, gap.sill - 0.025, width + 0.16, 0.065, wallThickness + 0.09, "#c99c66", 0.02);
+          box(mid, (gap.sill + gap.head) / 2, .045, winH, .08, "#253c48", .11);
+          box(mid, gap.sill - .035, width + .22, .085, wallThickness + .25, "#8c877d", .1);
         }
-        if (gap.head < STOREY_HEIGHT) box(mid, (STOREY_HEIGHT + gap.head) / 2, width, STOREY_HEIGHT - gap.head, wallThickness, "#e6dfd3");
+        if (gap.head < STOREY_HEIGHT) box(mid, (STOREY_HEIGHT + gap.head) / 2, width, STOREY_HEIGHT - gap.head, wallThickness, "#f3e4c9");
         if (gap.isGate) {
-          // Real SVIT gate portal: black wrought-iron vertical barred gate + horizontal rails + concrete entry steps.
-          const barCount = Math.max(6, Math.round(width / 0.22));
-          for (let bi = 0; bi <= barCount; bi++) {
-            const bx = start + (width * bi) / barCount;
-            const isPost = bi === 0 || bi === barCount || bi === Math.round(barCount / 2);
-            box(bx, gap.head / 2, isPost ? 0.08 : 0.03, gap.head, isPost ? 0.1 : 0.04, "#1f272b");
-          }
-          for (const ry of [0.1, gap.head * 0.48, gap.head - 0.06]) {
-            box(mid, ry, width, ry === gap.head - 0.06 ? 0.1 : 0.05, 0.08, "#1f272b");
-          }
+          // Open portal with a steel transom and side posts.
+          for (const edge of [start, gap.end]) box(edge, gap.head / 2, .08, gap.head, .1, "#1f272b");
+          box(mid, gap.head - .06, width, .1, .08, "#1f272b");
           // Terracotta jamb accents & concrete approach steps descending outward from the gate.
           box(start - 0.06, gap.head / 2, 0.14, gap.head, wallThickness + 0.08, "#ae6839");
           box(gap.end + 0.06, gap.head / 2, 0.14, gap.head, wallThickness + 0.08, "#ae6839");
@@ -259,7 +269,10 @@ export function exteriorStorey(
         }
         cursor = gap.end;
       }
-      if (cursor < length) box((cursor + length) / 2, wallCenterY, length - cursor, STOREY_HEIGHT, wallThickness, "#e6dfd3");
+      if (cursor < length) {
+        box((cursor + length) / 2, wallCenterY, length - cursor, STOREY_HEIGHT, wallThickness, "#f3e4c9");
+        if (ground) box((cursor + length) / 2, .34, length - cursor, .68, wallThickness + .06, "#ae6839");
+      }
       continue;
     }
     // Modular facade bays matching the blueprint's opening rhythm.

@@ -446,7 +446,7 @@ function ArTrackerPage() {
       {/* Main Camera or 3D Model + Floating MiniMap */}
       <div className="relative flex-1 overflow-hidden">
         {viewMode === "3d" ? (
-          <Live3DViewer doc={doc} pose={pose} />
+          <Live3DViewer doc={doc} pose={pose} activeFloorId={activeFloorId} />
         ) : (
           <ArCameraView
             pose={pose}

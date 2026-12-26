@@ -1,3 +1,4 @@
+import { stairApproach } from "./stairs";
 import { center, CONNECTORS, HAS_STEPS, SITE_TYPES, WALKABLE, type MapDoc, type MapObject, type ObjType } from "./types";
 
 const RES = 0.5; // meters per grid cell
@@ -105,6 +106,8 @@ export function buildGraph(doc: MapDoc): Graph | null {
     const idxs = doc.objects.map((o, i) => [o, i] as const).filter(([o]) => o.floorId === fid);
     for (const [o, i] of idxs) {
       if (!AREA.has(o.type)) continue;
+      // The void between flights is never a horizontal shortcut.
+      if (o.type === "stairs" && stairApproach(o, false)) continue;
       const isTransit = TRANSIT_TYPES.includes(o.type);
       const isRoom = PRIVATE_ROOM_TYPES.includes(o.type);
       const { c0, c1, r0, r1 } = cellRange(o);
@@ -294,19 +297,33 @@ export function findRoute(doc: MapDoc, g: Graph, from: MapObject, to: MapObject,
     return false; // intermediate rooms (Room 25, etc.) are NOT transit shortcuts!
   };
 
-  let sc = nearestWalkable(g, sf, ...center(from), (cell) => isWalkable(sf, cell, true));
-  if (sc < 0) sc = nearestWalkable(g, sf, ...center(from));
-  let tc = nearestWalkable(g, tf, ...center(to), (cell) => isWalkable(tf, cell, true));
-  if (tc < 0) tc = nearestWalkable(g, tf, ...center(to));
+  const endpoint = (o: MapObject) => stairApproach(o, false) ?? center(o);
+  let sc = nearestWalkable(g, sf, ...endpoint(from), (cell) => isWalkable(sf, cell, true));
+  if (sc < 0) sc = nearestWalkable(g, sf, ...endpoint(from));
+  let tc = nearestWalkable(g, tf, ...endpoint(to), (cell) => isWalkable(tf, cell, true));
+  if (tc < 0) tc = nearestWalkable(g, tf, ...endpoint(to));
   if (sc < 0 || tc < 0) return null;
 
   // Connector groups: connector -> floor transition endpoints
-  const groups = new Map<string, { fi: number; cell: number }[]>();
-  doc.objects.forEach((o) => {
+  const groups = new Map<string, { fi: number; cell: number; upper?: boolean }[]>();
+  const approaches = new Map<number, { index: number; up: boolean }>();
+  doc.objects.forEach((o, index) => {
     if (!CONNECTORS.includes(o.type) || !o.connector) return;
     const fi = g.floorIds.indexOf(o.floorId); if (fi < 0) return;
-    const cell = nearestWalkable(g, fi, ...center(o)); if (cell < 0) return;
-    const arr = groups.get(o.connector) ?? []; arr.push({ fi, cell }); groups.set(o.connector, arr);
+    const arr = groups.get(o.connector) ?? [];
+    const bottom = stairApproach(o, false), top = stairApproach(o, true);
+    if (bottom && top) {
+      for (const upper of [false, true]) {
+        const cell = nearestWalkable(g, fi, ...(upper ? top : bottom));
+        if (cell < 0) continue;
+        arr.push({ fi, cell, upper });
+        approaches.set(fi * N + cell, { index, up: !upper });
+      }
+    } else {
+      const cell = nearestWalkable(g, fi, ...center(o));
+      if (cell >= 0) arr.push({ fi, cell });
+    }
+    groups.set(o.connector, arr);
   });
 
   const tr = Math.floor(tc / cols), tcc = tc % cols;
@@ -348,13 +365,15 @@ export function findRoute(doc: MapDoc, g: Graph, from: MapObject, to: MapObject,
         }
         relax(fi * N + ncell, (w + clearancePenalty + corridorCenterPenalty) * RES, ncell);
       }
-      const ci = g.conn[fi][cell];
+      const approach = approaches.get(node);
+      const ci = approach ? approach.index + 1 : g.conn[fi][cell];
       if (ci) {
         const o = doc.objects[ci - 1];
         if (!(opts.avoidStairs && HAS_STEPS.includes(o.type))) {
           for (const t of groups.get(o.connector!) ?? []) {
             if (t.fi === fi) continue;
             const dl = Math.abs(g.levels[t.fi] - g.levels[fi]) || 1;
+            if (approach && (dl !== 1 || approach.up !== (g.levels[t.fi] > g.levels[fi]) || t.upper !== approach.up)) continue;
             relax(t.fi * N + t.cell, (COST[o.type] ?? 18) * dl, t.cell);
           }
         }
@@ -379,7 +398,8 @@ export function findRoute(doc: MapDoc, g: Graph, from: MapObject, to: MapObject,
   for (let i = 0; i < nodes.length; i++) {
     const fi = Math.floor(nodes[i] / N), cell = nodes[i] % N;
     if (fi !== cur.fi) {
-      const prevCell = nodes[i - 1] % N; const ci = g.conn[cur.fi][prevCell];
+      const prevCell = nodes[i - 1] % N; const approach = approaches.get(nodes[i - 1]);
+      const ci = approach ? approach.index + 1 : g.conn[cur.fi][prevCell];
       legs.push(makeLeg(g, cur.fi, cur.cells, (c) => isWalkable(cur.fi, c, strictMode), doc.objects));
       if (ci) transitions.push({ via: doc.objects[ci - 1], fromFloorId: g.floorIds[cur.fi], toFloorId: g.floorIds[fi] });
       cur = { fi, cells: [] };
@@ -478,7 +498,17 @@ function makeLeg(
   if (raw.length === 0) return { floorId, points: [], length: 0 };
 
   // Step 1: Snap all points to corridor centerlines & door perpendicular axes
-  const snapped = raw.map(([x, y]) => snapToFeatures(x, y));
+  const snapped = raw.map(([x, y], i) => {
+    const candidate = snapToFeatures(x, y);
+    return los(raw[i], candidate, 0) ? candidate : raw[i];
+  });
+  // Preserve the exact approach lane when the corridor runs across a stair opening.
+  for (const i of [0, raw.length - 1]) {
+    if (objects.some(o => o.floorId === floorId && [false, true].some(upper => {
+      const p = stairApproach(o, upper);
+      return p && Math.hypot(p[0]-raw[i][0], p[1]-raw[i][1]) < .4;
+    }))) snapped[i] = raw[i];
+  }
 
   // Step 2: Collinear reduction along corridor centerlines & door approaches
   const reduced: [number, number][] = [snapped[0]];
@@ -597,6 +627,10 @@ function makeLeg(
   }
   finalOut.push(ortho[ortho.length - 1]);
 
+  // A snapped segment can cut a corner even when its two endpoints are legal.
+  if (finalOut.some((p, i) => i > 0 && !los(finalOut[i-1], p, 0))) {
+    finalOut.splice(0, finalOut.length, ...raw);
+  }
   let length = 0;
   for (let k = 1; k < finalOut.length; k++) {
     length += Math.hypot(finalOut[k][0] - finalOut[k - 1][0], finalOut[k][1] - finalOut[k - 1][1]);

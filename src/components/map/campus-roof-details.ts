@@ -114,7 +114,7 @@ export function buildCampusRoofDetails(objects: MapObject[]): T.Group {
     const mh = 2.85;
     pushBox("#f3e4c9", cx, roofY + mh / 2, cz, mw, mh, md);
     pushBox("#ae6839", cx, roofY + 0.22, cz, mw + 0.1, 0.44, md + 0.1);
-    pushBox("#e6dfce", cx, roofY + mh + 0.14, cz, mw + 0.65, 0.26, md + 0.65);
+    pushBox("#e6dfce", cx, roofY + mh + 0.13, cz, mw + 0.65, 0.26, md + 0.65);
     pushBox("#d99b58", cx, roofY + mh + 0.3, cz, mw + 0.72, 0.08, md + 0.72);
     // Steel roof-access door on inner corridor side
     if (s.connector === "S-SOUTH") {
@@ -134,7 +134,7 @@ export function buildCampusRoofDetails(objects: MapObject[]): T.Group {
     const mh = 3.25;
     pushBox("#f3e4c9", cx, roofY + mh / 2, cz, mw, mh, md);
     pushBox("#ae6839", cx, roofY + 0.22, cz, mw + 0.12, 0.44, md + 0.12);
-    pushBox("#e6dfce", cx, roofY + mh + 0.15, cz, mw + 0.72, 0.28, md + 0.72);
+    pushBox("#e6dfce", cx, roofY + mh + 0.14, cz, mw + 0.72, 0.28, md + 0.72);
     pushBox("#d99b58", cx, roofY + mh + 0.32, cz, mw + 0.78, 0.09, md + 0.78);
     // Ventilation louver strip & steel door
     pushBox("#334e59", lift.x + lift.w + 0.4, roofY + 1.05, cz, 0.08, 2.05, 0.96);

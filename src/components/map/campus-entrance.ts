@@ -49,9 +49,9 @@ export function campusEntranceModel(
   const glass = new T.MeshPhysicalMaterial({
     color: "#487d9e",
     transparent: true,
-    opacity: 0.6,
+    opacity: 0.74,
     metalness: 0.16,
-    roughness: 0.2,
+    roughness: 0.1,
     clearcoat: 0.85,
     depthWrite: false,
   });
@@ -139,6 +139,16 @@ export function campusEntranceModel(
     const interiorSide = Math.sign(Math.cos(bay.rotation.y) * outward[1] + Math.sin(bay.rotation.y) * outward[0]) || 1;
     const interior = -interiorSide;
 
+    // Exterior pressure plates sit proud of the seal, catching light along the edges.
+    box(bay, .055, height, .09, -span/2, height/2, interiorSide*.096, steel);
+    const edgeBay = Math.abs(i-divisions) >= divisions-1;
+    if (edgeBay && length > 13) {
+      const blades = Math.max(1, Math.round(span/.38));
+      for (let blade=0; blade<blades; blade++) {
+        const x = span*((blade+.5)/blades-.5);
+        box(bay, .064, height-.26, .29, x, height/2, interiorSide*.24, wood).rotation.y = .45;
+      }
+    }
     // Warm cove soffit light strip & storey-aligned spandrel bands.
     box(bay, span * 0.96, 0.045, 0.18, 0, height - 0.24, interior * 0.14, light);
     for (let storey = 1; storey < Math.ceil(height / STOREY_HEIGHT); storey++) {
@@ -161,6 +171,13 @@ export function campusEntranceModel(
       box(bay, span + 1.4, 0.22, 1.9, 0, openingTop + 0.32, interiorSide * 0.95, concrete);
       box(bay, span + 1.46, 0.06, 1.96, 0, openingTop + 0.45, interiorSide * 0.95, steel);
 
+      for (let j=0;j<14;j++) {
+        box(bay,span+1.25,.036,.095,0,openingTop+.187,interiorSide*(.32+j*.115),wood);
+      }
+      for (const side of [-1,1]) {
+        const rod = box(bay,.042,2.25,.042,side*(span/2+.36),openingTop+1.1,interiorSide*.94,steel);
+        rod.rotation.x = -interiorSide*.76;
+      }
       // Double glass doors with vertical steel pull handles.
       for (const sign of [-1, 1]) {
         const paneX = sign * (span / 2 - trim - 0.05);
@@ -217,6 +234,8 @@ export function campusEntranceModel(
     reception.position.set(placement.x, placement.elevation, placement.y);
     reception.rotation.y = rot;
     reception.scale.set(placement.widthScale, 1, placement.depthScale);
+    reception.updateMatrix();
+    group.userData["receptionTransform"] = reception.matrix.clone();
     group.add(reception);
     const add = (kind: InteriorElement, x: number, z: number) => {
       const { w, h, height: elH, name } = INTERIOR_ELEMENTS[kind];
@@ -245,11 +264,18 @@ export function campusEntranceModel(
   group.updateMatrixWorld(true);
   const batches = new Map<T.Material, T.BufferGeometry[]>();
   const keep: T.Object3D[] = [];
+  // Retain the exact oriented panels for walking after flattening the visual mesh.
+  const panels: T.Matrix4[] = [];
+  group.userData["collisionPanels"] = panels;
   group.traverse((part) => {
     if (!(part instanceof T.Mesh)) return;
     if (part.material === tile || Array.isArray(part.material)) {
       if (part.parent === group) keep.push(part);
       return;
+    }
+    if (part.geometry instanceof T.BoxGeometry) {
+      const { width, height, depth } = part.geometry.parameters;
+      panels.push(part.matrixWorld.clone().scale(new T.Vector3(width, height, depth)));
     }
     const list = batches.get(part.material) ?? [];
     list.push(normalizeForMerge(part.geometry, part.matrixWorld));

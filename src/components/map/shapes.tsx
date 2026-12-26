@@ -1,3 +1,4 @@
+import { landingDepth, stairDirection } from "@/lib/map/stairs";
 import { colors as blockColors } from "@/lib/map/block-layout";
 import type { MapObject, ObjType } from "@/lib/map/types";
 
@@ -63,7 +64,8 @@ export function ObjectShape({ o, k, selected, highlight, dim, locked }: { o: Map
   const isAccessible = o.type === "restroom" && (o.gender === "accessible" || /accessible|handicap|disabled/i.test(o.name) || /accessible|handicap|disabled/i.test(o.category ?? ""));
   const isUnisex = o.type === "restroom" && (o.gender === "unisex" || /unisex|all.?gender/i.test(o.name) || /unisex|all.?gender/i.test(o.category ?? ""));
 
-  let defaultFill = o.type === "stairs" || o.type === "escalator"
+  const switchback = o.type === "stairs" && (o.connector === "S-SOUTH" || o.connector === "S-EAST");
+  let defaultFill = switchback || o.stairFlights?.length ? FILL.stairs : o.type === "stairs" || o.type === "escalator"
     ? "url(#stairs-hatch)"
     : o.openToSky ? "oklch(0.25 0.035 174)"
     : o.type === "obstacle"
@@ -319,6 +321,19 @@ export function ObjectShape({ o, k, selected, highlight, dim, locked }: { o: Map
           )}
         </g>
       )}
+      {switchback && (() => {
+        const north = stairDirection(o) === "north";
+        const span = north ? o.w : o.h, run = north ? o.h : o.w;
+        const length = run - landingDepth(run, o.stairLanding);
+        const split = span / 4, turn = length + (run - length) / 2;
+        return <g pointerEvents="none" transform={north ? `translate(${o.x} ${o.y+o.h}) scale(1 -1)`
+          : `translate(${o.x+o.w} ${o.y+o.h}) matrix(0 -1 -1 0 0 0)`}>
+          <path d={Array.from({length:12},(_,i)=>`M0 ${length*i/11}h${span}`).join(" ")}
+            stroke="var(--map-stairs-line)" strokeWidth={.06}/>
+          <path d={`M${span/2} 0V${length} M${split} .35V${turn}H${3*split}V.35 m-.35 .45l.35 -.45 .35 .45`}
+            fill="none" stroke="var(--map-label)" strokeWidth={.12} strokeLinejoin="round" />
+        </g>;
+      })()}
       {o.stairFlights?.map((flight, index) => {
         const across = flight.direction === "east" || flight.direction === "west";
         return <g key={index} pointerEvents="none" stroke="var(--map-label)" strokeWidth={0.06}>

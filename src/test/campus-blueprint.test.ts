@@ -1,10 +1,12 @@
+import { alignCornerCourt } from "@/lib/map/align-svit-trace";
 import { campusClassroomWindows } from "@/components/map/campus-room-details";
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { buildGraph, containsPoint, findRoute } from "@/lib/map/pathfind";
-import { courtyardParapets, floorRoof } from "@/components/map/room-shell";
-import { BoxGeometry, Mesh, Raycaster, Vector3 } from "three";
+import { campusStairWalls, courtyardParapets, floorRoof, roomShell } from "@/components/map/room-shell";
+import { CLEAR_HEIGHT } from "@/lib/map/entrance-facade";
+import { Box3, BoxGeometry, Mesh, Raycaster, Vector3 } from "three";
 import type { MapDoc } from "@/lib/map/types";
 
 const mapPath = path.resolve(process.cwd(), "public/svit/campus.json");
@@ -132,6 +134,33 @@ describe("recreated 3-floor SVIT blueprint MapDoc", () => {
     }
   });
 
+  it("repairs an older saved first floor independently of the other floors", () => {
+    const old = structuredClone(doc.objects.filter(o => o.floorId === doc.floors[1].id));
+    const court = old.find(o => o.id === "sv1-325")!;
+    court.h = 10.861;
+    court.points = [[11.895,11.894],[22.96,11.894],[22.96,20.35],[20.63,22.755],[11.895,22.755]];
+    const aligned = alignCornerCourt(old);
+    expect(aligned.find(o => o.id === court.id)?.points).toBeUndefined();
+    expect(alignCornerCourt(aligned)).toBe(aligned);
+    expect(aligned.find(o => o.id === court.id)?.h).toBe(11.203);
+  });
+
+  it("keeps the corner courtyard rectangular through all three slab openings", () => {
+    for (const floor of doc.floors) {
+      const plan = doc.objects.filter(o => o.floorId === floor.id);
+      const court = plan.find(o => o.openToSky && containsPoint(o, 16.6, 17.7))!;
+      expect(court).toMatchObject({ x: 11.895, y: 11.895, w: 11.065, h: 11.203 });
+      expect(court.points).toBeUndefined();
+      const roof = floorRoof(plan, undefined, [], floor.level === 2);
+      roof.updateMatrixWorld(true);
+      for (const [x,z,covered] of [[12.1,12.1,false],[22.7,22.9,false],[23.2,22.9,true],[22.7,23.3,true]] as const) {
+        expect(plan.some(o => o.type === "corridor" && containsPoint(o,x,z))).toBe(covered);
+        const ray = new Raycaster(new Vector3(x,8,z), new Vector3(0,-1,0));
+        expect(ray.intersectObject(roof,true).length > 0).toBe(covered);
+      }
+    }
+  });
+
   it("covers second-floor corridors while keeping the courts open to sky", () => {
     const top = doc.objects.filter((o) => o.floorId === doc.floors[2].id);
     const roof = floorRoof(top, undefined, [], true);
@@ -145,6 +174,21 @@ describe("recreated 3-floor SVIT blueprint MapDoc", () => {
     const windows = campusClassroomWindows(top);
     expect(windows.length).toBeGreaterThan(15);
     expect(windows.every((w) => w.windowSill === 1.1 && w.blockHeight === 1.2)).toBe(true);
+  });
+
+  it("stops campus room and top-floor stair walls at clear height under the roof slab", () => {
+    for (const floor of doc.floors) {
+      const plan = doc.objects.filter((o) => o.floorId === floor.id);
+      for (const room of plan.filter((o) => ["room", "lab", "restroom"].includes(o.type))) {
+        const bounds = new Box3().setFromObject(roomShell(room, plan));
+        expect(bounds.max.y, `${floor.name}:${room.name}`).toBeLessThanOrEqual(CLEAR_HEIGHT + 1e-4);
+      }
+    }
+    const top = doc.objects.filter((o) => o.floorId === doc.floors[2].id);
+    for (const stair of top.filter((o) => o.type === "stairs" && o.connector)) {
+      const bounds = new Box3().setFromObject(campusStairWalls(stair, 2));
+      expect(bounds.max.y, stair.connector).toBeLessThanOrEqual(CLEAR_HEIGHT + 1e-4);
+    }
   });
 
   it("exports the three storeys with bounded mesh counts and instanced details", () => {

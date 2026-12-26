@@ -39,7 +39,6 @@ import {
 } from "./campus-pbr";
 import {
   buildContactAoOverlays,
-  buildReflectingPool,
   buildVolumetricSunShafts,
 } from "./campus-water";
 import { CLEAR_HEIGHT, entranceFacade, frontEntrance } from "@/lib/map/entrance-facade";
@@ -133,7 +132,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     setViewMode: (_mode: number) => {},
     setMood: (_mood: LightingMood) => {},
     setQuality: (_q: GraphicsQuality) => {},
-    setPreset: (_preset: "aerial" | "entrance" | "pool" | "courtyard") => {},
+    setPreset: (_preset: "aerial" | "entrance" | "courtyard") => {},
     setFreeMove: (_on: boolean) => {},
     focusRoom: (_room: SelectedRoom) => {},
     setAutoOrbit: (_on: boolean) => {},
@@ -356,14 +355,12 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     const hasCampusSite = groundObjects.some(
       (o) => o.openToSky || o.type === "grounds" || o.type === "court",
     );
-    const reflectingPool = hasCampusSite ? buildReflectingPool(startQuality) : null;
     const contactAo = buildContactAoOverlays(groundObjects, textures.contactAo);
     const volumetricShafts = hasCampusSite
       ? buildVolumetricSunShafts(mainEntrance, doc.floors)
       : null;
 
     scene.add(grounds, contactAo, ...floorGroups);
-    if (reflectingPool) scene.add(reflectingPool.group);
     if (volumetricShafts) scene.add(volumetricShafts.group);
 
     // Selection highlight mesh
@@ -383,7 +380,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
     applyCampusPbr(grounds, textures, lightingHandles);
     floorGroups.forEach((g) => applyCampusPbr(g, textures, lightingHandles));
     if (entranceFacadeGroup) applyCampusPbr(entranceFacadeGroup, textures, lightingHandles);
-    if (reflectingPool) applyCampusPbr(reflectingPool.group, textures, lightingHandles);
 
     // HDR Post-processing pipeline: Linear RenderPass -> Emissive UnrealBloomPass -> ACES Filmic OutputPass
     let composer: EffectComposer | null = null;
@@ -521,7 +517,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       duration = 560,
     ) {
       floorTargetY = toFloorY;
-      reflectingPool?.setReflectionPaused(true);
       transition = {
         startTime: performance.now(),
         duration,
@@ -583,9 +578,8 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       let keepRunning = false;
 
       const exteriorVisible = currentMode === -1 || currentMode === 0;
-      if (exteriorVisible && (reflectingPool || volumetricShafts)) {
-        reflectingPool?.update(elapsedSec);
-        volumetricShafts?.update(elapsedSec);
+      if (exteriorVisible && volumetricShafts) {
+        volumetricShafts.update(elapsedSec);
       }
 
       if (transition) {
@@ -599,7 +593,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         });
         if (rawT >= 1) {
           transition = null;
-          reflectingPool?.setReflectionPaused(false);
           renderer.shadowMap.needsUpdate = true;
         } else {
           keepRunning = true;
@@ -630,13 +623,13 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       }
     }
 
-    // Adaptive non-overlapping ambient shimmer + automatic fallback to Low on slow GPUs
-    let idleWaterTimer = 0;
+    // Without the reflecting pool we only need a lightweight ambient shimmer for volumetric sun shafts.
+    let idleShaftTimer = 0;
     let slowFrames = 0;
     let autoDowngraded = false;
     function scheduleIdleTick(lastRenderMs = 0) {
       if (disposed) return;
-      window.clearTimeout(idleWaterTimer);
+      window.clearTimeout(idleShaftTimer);
       if (lastRenderMs > 55 && !autoDowngraded && qualityRef.current !== "low") {
         slowFrames++;
         if (slowFrames >= 3) {
@@ -648,27 +641,26 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       } else if (lastRenderMs > 0 && lastRenderMs < 35) {
         slowFrames = 0;
       }
+      if (!volumetricShafts) return;
       const delay =
         lastRenderMs > 60
           ? Math.min(4000, Math.round(lastRenderMs * 6))
           : lastRenderMs > 20
-            ? 450
-            : 180;
-      idleWaterTimer = window.setTimeout(() => {
+            ? 800
+            : 450;
+      idleShaftTimer = window.setTimeout(() => {
         if (disposed) return;
         if (
           animFrame ||
           qualityRef.current === "low" ||
-          (currentMode !== -1 && currentMode !== 0)
+          currentMode !== -1
         ) {
           scheduleIdleTick(0);
           return;
         }
-        if (!reflectingPool && !volumetricShafts) return;
         const t0 = performance.now();
-        elapsedSec += Math.min(0.45, Math.max(0.08, delay / 1000));
-        reflectingPool?.update(elapsedSec);
-        volumetricShafts?.update(elapsedSec);
+        elapsedSec += Math.min(0.8, Math.max(0.15, delay / 1000));
+        volumetricShafts.update(elapsedSec);
         renderFrame();
         scheduleIdleTick(performance.now() - t0);
       }, delay);
@@ -677,10 +669,8 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
     controls.addEventListener("start", () => {
       transition = null;
-      reflectingPool?.setReflectionPaused(true);
     });
     controls.addEventListener("end", () => {
-      reflectingPool?.setReflectionPaused(false);
       requestRender();
     });
     controls.addEventListener("change", requestRender);
@@ -758,7 +748,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         lm.emissiveIntensity = p.lampIntensity;
       }
 
-      reflectingPool?.applyMood(next);
       volumetricShafts?.applyMood(next);
 
       renderer.shadowMap.needsUpdate = true;
@@ -813,8 +802,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       });
       grounds.visible = showExt;
       contactAo.visible = showExt;
-      reflectingPool?.setVisibleForFloor(showExt);
-      reflectingPool?.markReflectionDirty();
       if (volumetricShafts) volumetricShafts.group.visible = next === -1;
       syncInteriorVisibility();
 
@@ -855,7 +842,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       }
     }
 
-    function applyPreset(preset: "aerial" | "entrance" | "pool" | "courtyard") {
+    function applyPreset(preset: "aerial" | "entrance" | "courtyard") {
       if (isFreeMove) {
         setFreeMove(false);
         applyFreeMove(false);
@@ -880,9 +867,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
         } else {
           startTransition(new T.Vector3(64, 8.2, 64), new T.Vector3(42, 5.6, 42), undefined, 640);
         }
-      } else if (preset === "pool") {
-        // Hero low-angle framing across the reflecting pool toward the bowed glass entrance curtain wall
-        startTransition(new T.Vector3(76, 5.2, 68), new T.Vector3(52, 3.2, 50), undefined, 640);
       } else if (preset === "courtyard") {
         startTransition(new T.Vector3(114, 28, 96), new T.Vector3(74, 1.5, 58), undefined, 620);
       }
@@ -929,7 +913,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
           Math.max(2, Math.floor(h * bloomScale)),
         );
       }
-      reflectingPool?.setQuality(next);
       renderer.shadowMap.needsUpdate = true;
       requestRender();
       if (next !== "low") scheduleIdleTick(0);
@@ -1088,7 +1071,7 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
 
     return () => {
       disposed = true;
-      window.clearTimeout(idleWaterTimer);
+      window.clearTimeout(idleShaftTimer);
       cancelAnimationFrame(animFrame);
       observer.disconnect();
       controls.dispose();
@@ -1104,7 +1087,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
       highlightEdgeMat.dispose();
       skyDome.geometry.dispose();
       skyMat.dispose();
-      reflectingPool?.dispose();
       volumetricShafts?.dispose();
       bloomPass?.dispose();
       outputPass?.dispose();
@@ -1394,7 +1376,6 @@ export default function CampusModel({ doc, close }: { doc: MapDoc; close: () => 
             {(
               [
                 { id: "entrance", label: "Entrance" },
-                { id: "pool", label: "Pool" },
                 { id: "courtyard", label: "Courtyard" },
               ] as const
             ).map((preset) => (

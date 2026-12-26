@@ -1,4 +1,4 @@
-import { buildSvitCampusSite } from "./campus-grounds";
+import { buildSvitCampusSite } from "@/lib/map/campus-site";
 import { ObjectShape, sortForRender } from "./shapes";
 import type { MapObject } from "@/lib/map/types";
 

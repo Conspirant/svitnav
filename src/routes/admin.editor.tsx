@@ -22,7 +22,7 @@ import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { GridPattern, ObjectShape, sortForRender } from "@/components/map/shapes";
 import { CampusGrounds2D } from "@/components/map/CampusGrounds2D";
-import { buildSvitCampusSite } from "@/components/map/campus-grounds";
+import { buildSvitCampusSite } from "@/lib/map/campus-site";
 import { useViewport } from "@/components/map/viewport";
 import { bboxOf, CONNECTORS, emptyDoc, SITE_TYPES, TYPE_LABEL, uid, type Floor, type FloorOverlay, type MapDoc, type MapObject, type ObjType } from "@/lib/map/types";
 import { processOverlayImage, calculateInitialOverlayBounds, fitOverlayToBounds, calibrateOverlayScale } from "@/lib/map/overlay";
@@ -101,7 +101,6 @@ type Drag =
   | { mode: "overlay-rotate"; c: [number, number]; a0: number; origRot: number };
 
 const BlockBuilder = lazy(() => import("@/components/map/BlockBuilder"));
-const CampusModel = lazy(() => import("@/components/map/CampusModel"));
 
 function transformObj(o: MapObject, nx: number, ny: number, nw: number, nh: number): MapObject {
   const points = o.points?.map(([px, py]) => [
@@ -178,7 +177,6 @@ function Editor() {
   const [outlineLocked, setOutlineLocked] = useState(true);
   const [snapping, setSnapping] = useState(true);
   const [world, setWorld] = useState(false);
-  const [showModel, setShowModel] = useState(false);
   const [walkMode, setWalkMode] = useState(false);
   const [walkArrival, setWalkArrival] = useState<string>();
   const [validation, setValidation] = useState<{ doc: MapDoc; issues: MapIssue[] }>();
@@ -1330,13 +1328,8 @@ function Editor() {
           </div>)}
         </details>
       </div>
-      {showModel && (
-        <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Loading 3D model…</div>}>
-          <CampusModel doc={doc} close={() => setShowModel(false)} />
-        </Suspense>
-      )}
       {world && floor && <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background">Loading 3D builder?</div>}>
-        <BlockBuilder key={floor.id} floor={floor} floors={doc.floors} objects={floorObjs} allObjects={doc.objects} walkMode={walkMode} walkArrival={walkArrival}
+        <BlockBuilder floor={floor} floors={doc.floors} objects={floorObjs} allObjects={doc.objects} walkMode={walkMode} walkArrival={walkArrival}
           onWalkMode={setWalkMode} onWalkTransition={(destination) => { setWalkArrival(destination.id); setFloorId(destination.floorId); }}
           routeControls={routeControls} routeLegs={legs}
           onTexture={(surface, url) => commit((d) => ({
@@ -1494,7 +1487,6 @@ function Editor() {
 
         {/* Lock Outline Toggle & Snap Toggle */}
         <div className="flex items-center gap-1.5">
-          <button className="btn" onClick={() => setShowModel(true)}>3D model</button>
           <button className="btn" onClick={() => setWorld(true)}>First-person builder</button>
           <button
             className={`btn ${outlineLocked ? "border-amber-500/60 bg-amber-500/10 text-amber-400" : ""}`}
@@ -1975,7 +1967,7 @@ function Editor() {
               <div className="mt-1 text-muted-foreground"><span className="label mr-1">Navigation</span>{t.nav}</div>
             </div>); })()}
           {selected && tool === "select" && !(selected.type === "outline" && outlineLocked) && !POINTLIKE.includes(selected.type) && selected.type !== "wall" ? (
-            <div className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1.5 rounded border border-border bg-card/95 p-1 text-xs shadow-lg">
+            <div className="absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-1 overflow-x-auto whitespace-nowrap rounded-lg border border-border bg-card/95 px-2 py-1 text-xs shadow-lg backdrop-blur">
               {!selected.block && (selected.type === "room" || selected.type === "lab" || selected.type === "restroom") && (() => {
                 const preset = selected.type === "room" ? "classroom" : selected.type;
                 return (
@@ -2085,11 +2077,11 @@ function Editor() {
             </div>
           )}
 
-          {/* Floating Blueprint Overlay Toolbar */}
-          {floor?.overlay && !calibrating && (
+          {/* Floating Blueprint Overlay Toolbar — hidden when overlay is turned off */}
+          {floor?.overlay && !calibrating && (floor.overlay.visible !== false || overlayAdjustMode) && (
             <div
               className={`absolute left-1/2 -translate-x-1/2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card/95 backdrop-blur px-3 py-1.5 text-xs shadow-xl z-20 transition-all ${
-                (selected && tool === "select" && !(selected.type === "outline" && outlineLocked)) || tool === "door" || (RECT_TOOLS.includes(tool) && tool !== "label")
+                tool === "door" || (RECT_TOOLS.includes(tool) && tool !== "label")
                   ? "top-14"
                   : "top-3"
               }`}

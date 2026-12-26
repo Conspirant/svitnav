@@ -1,4 +1,5 @@
 import * as T from "three";
+import { ganeshaIdolModel } from "./ganesha-idol";
 import { INTERIOR_ELEMENTS } from "@/lib/map/interior-elements";
 import type { MapObject } from "@/lib/map/types";
 
@@ -34,6 +35,13 @@ export function interiorElementModel(object: MapObject) {
     case "reception":
       box(1.54, 0.92, 0.58, -0.32, 0.46, 0, "#b6ada7");
       box(1.61, 0.075, 0.68, -0.32, 0.94, 0, cream);
+      // Recessed plinth, brass reveal and a slim desktop terminal.
+      box(1.55, .09, .59, -.32, .045, 0, frame);
+      box(1.54, .022, .018, -.32, .83, .295, "#caa05e");
+      box(.26, .021, .16, -.68, .989, 0, frame);
+      box(.048, .23, .05, -.68, 1.1, 0, frame);
+      box(.46, .28, .042, -.68, 1.24, 0, "#202f37");
+      box(.43, .25, .008, -.68, 1.24, -.023, "#376476");
       box(0.7, 0.69, 0.52, 0.79, 0.345, 0, wood);
       box(0.77, 0.075, 0.62, 0.77, 0.7, 0, cream);
       break;
@@ -62,31 +70,40 @@ export function interiorElementModel(object: MapObject) {
       box(0.32, 3, 0.32, 0, 1.5, 0, "#e6c992");
       box(0.34, 0.11, 0.34, 0, 0.055, 0, "#aaa298");
       break;
-    case "plant":
-      mesh(new T.CylinderGeometry(0.22, 0.15, 0.28, 10), "#a75333", 0, 0.14, 0);
-      for (let i = 0; i < 7; i++) {
-        const angle = i * Math.PI * 2 / 7;
-        const part = oval(0.13 * Math.cos(angle), 0.5 + (i % 3) * 0.05, 0.13 * Math.sin(angle), 0.067, 0.22, 0.037, "#4e7738");
-        part.rotation.set(0, angle, 0.53);
+    case "plant": {
+      mesh(new T.CylinderGeometry(.208,.148,.3,28), "#a75333",0,.15,0);
+      mesh(new T.CylinderGeometry(.219,.215,.045,28), "#b96139",0,.283,0);
+      mesh(new T.CylinderGeometry(.202,.202,.01,28), "#352518",0,.309,0);
+      // Narrow folded leaves arc outward from the soil in a golden-angle phyllotaxis.
+      const greens=["#3c571e","#506c28","#2e501d","#809141"];
+      for (const color of greens) {
+        const vertices:number[]=[], indices:number[]=[];
+        for (let i=greens.indexOf(color);i<32;i+=greens.length) {
+          const theta=i*2.39996;
+          const u=Math.sin(theta), v=Math.cos(theta);
+          const h=.72-i*.016+.09*Math.sin(3*i), reach=.09+i*.007;
+          for(let step=0;step<=7;step++){
+            const t=step/7, radius=.025+reach*(.4+.6*t)*t+.035*Math.sin(i);
+            const width=(.01+.033*Math.sin(t*Math.PI))*(1-t**6);
+            const y=.3+h*t-.17*t*t*i/32;
+            const a=vertices.length/3;
+            vertices.push(u*radius-v*width,y,v*radius+u*width,
+              u*(radius+.01),y+.005,v*(radius+.01),u*radius+v*width,y,v*radius-u*width);
+            if(step) indices.push(a-3,a,a-2,a-2,a,a+1,a-2,a+1,a-1,a-1,a+1,a+2);
+          }
+        }
+        const leaves=new T.BufferGeometry();
+        leaves.setAttribute("position",new T.Float32BufferAttribute(vertices,3));
+        leaves.setAttribute("uv",new T.Float32BufferAttribute(new Float32Array(vertices.length/3*2),2));
+        leaves.setIndex(indices);
+        leaves.computeVertexNormals();
+        const blade=mesh(leaves,color,0,0,0);
+        blade.material.side=T.DoubleSide;
       }
       break;
+    }
     case "ganesha": {
-      const brass = "#be8542", gold = "#e5ad56";
-      box(0.5, 0.07, 0.35, 0, 0.035, 0, "#604537");
-      oval(0, 0.27, 0, 0.14, 0.155, 0.12, brass);
-      for (const side of [-1, 1]) {
-        oval(side * 0.125, 0.146, 0.054, 0.105, 0.058, 0.105, brass);
-        oval(side * 0.147, 0.29, 0.03, 0.064, 0.108, 0.059, gold).rotation.z = -side * 0.36;
-        oval(side * 0.125, 0.473, 0.01, 0.067, 0.091, 0.033, gold).rotation.z = -side * 0.26;
-        oval(side * 0.054, 0.481, 0.102, 0.013, 0.01, 0.008, "#513520");
-      }
-      oval(0, 0.479, 0.024, 0.109, 0.112, 0.093, brass);
-      const curve = new T.CatmullRomCurve3([
-        new T.Vector3(0, 0.47, 0.085), new T.Vector3(0, 0.4, 0.141),
-        new T.Vector3(0.011, 0.328, 0.151), new T.Vector3(0.066, 0.319, 0.151), new T.Vector3(0.091, 0.35, 0.144),
-      ]);
-      mesh(new T.TubeGeometry(curve, 14, 0.026, 8), gold, 0, 0, 0);
-      mesh(new T.CylinderGeometry(0.037, 0.073, 0.104, 10), gold, 0, 0.603, 0.013);
+      group.add(ganeshaIdolModel());
       break;
     }
     case "plinth":
